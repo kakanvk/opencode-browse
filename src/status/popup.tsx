@@ -7,7 +7,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Switch } from "@opencode/ui/switch"
 import { VIRTUAL_CURSOR_KEY, virtualCursor, type AgentRelayState } from "../shared/protocol"
-import { CursorColors, CursorName } from "./cursor-options"
+import { CursorColors, CursorName, CursorPreview } from "./cursor-options"
 import { applyColorScheme, Brand, createRelay, createStored } from "./ui"
 import "./popup.css"
 
@@ -110,6 +110,10 @@ function Popup() {
             </div>
           </Show>
         </div>
+      </Show>
+
+      <Show when={ready() && cursor() === "on"}>
+        <CursorPreview />
       </Show>
 
       <p class="popup-hint">Shortcut: Alt+Shift+B lends this tab or takes it back.</p>

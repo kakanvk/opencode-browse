@@ -1,6 +1,8 @@
-// The virtual cursor's name and color, shown while it's on: the same two controls in the toolbar popup and in Settings.
-import { createResource, For, Show } from "solid-js"
+// The virtual cursor's name and color, shown while it's on: the same two controls in the toolbar popup and in Settings,
+// and the popup's live preview of them.
+import { createEffect, createResource, For, Show } from "solid-js"
 import { TextInput } from "@opencode/ui/text-input"
+import { BADGE_GAP, BADGE_STYLE, RIPPLE_SIZE, SIZE, TIP, arrowFilter, arrowSvg, badgePaint, ripplePaint, tint } from "../shared/cursor-art"
 import {
   CURSOR_COLORS,
   CURSOR_COLOR_KEY,
@@ -56,6 +58,52 @@ export function CursorColors() {
           />
         )}
       </For>
+    </div>
+  )
+}
+
+/**
+ * The cursor as pages show it, with the chosen name and color, moving and clicking in a small window of its own. The
+ * motion is CSS (transforms only, so it stays smooth while the popup works): x and y ease apart, which bends the path.
+ */
+export function CursorPreview() {
+  const [label] = createStored(CURSOR_LABEL_KEY, cursorLabel)
+  const [color] = createStored(CURSOR_COLOR_KEY, cursorColor)
+  const shades = () => CURSOR_COLORS[color()]
+  let stage!: HTMLDivElement
+  let mover!: HTMLDivElement
+  // How far right the cursor can go with this name still in view.
+  createEffect(() => {
+    label()
+    stage.style.setProperty("--travel", `${Math.max(0, stage.clientWidth - mover.offsetWidth - 40)}px`)
+  })
+  return (
+    <div
+      class="cursor-preview"
+      role="img"
+      aria-label={`Preview: ${CURSOR_COLORS[color()].label} cursor${label() ? ` named ${label()}` : ""}`}
+      ref={stage}
+      style={{ "box-shadow": `inset 0 0 0 1.5px ${tint(shades(), 0.55)}, inset 0 0 22px 2px ${tint(shades(), 0.35)}` }}
+    >
+      <div class="cursor-preview-x">
+        <div class="cursor-preview-y" ref={mover}>
+          <div
+            class="cursor-preview-ripple"
+            style={{ ...ripplePaint(shades()), left: `${TIP.x - RIPPLE_SIZE / 2}px`, top: `${TIP.y - RIPPLE_SIZE / 2}px` }}
+          />
+          <div
+            class="cursor-preview-arrow"
+            style={{ width: `${SIZE}px`, height: `${SIZE}px`, filter: arrowFilter(shades()), "transform-origin": `${TIP.x}px ${TIP.y}px` }}
+          >
+            {arrowSvg(shades())}
+          </div>
+          <Show when={label()}>
+            <span class="cursor-preview-badge" style={{ ...BADGE_STYLE, ...badgePaint(shades()), "margin-left": `${BADGE_GAP}px` }}>
+              {label()}
+            </span>
+          </Show>
+        </div>
+      </div>
     </div>
   )
 }
