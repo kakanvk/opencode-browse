@@ -6,6 +6,8 @@ import { AGENT_DIAGNOSTICS, STATUS_PORT, type FromStatusPage, type ToStatusPage 
 import { createAgentRelay } from "./agent-relay"
 import { TabCleanup } from "./tab-cleanup"
 
+const TOGGLE_TAB_COMMAND = "toggle-tab"
+
 // Neutral by default; amber while an agent runs, blue while it waits for the user.
 const BADGE_COLORS: Record<string, string> = { default: "#3b3b3b", RUN: "#b45309", WAIT: "#2563eb" }
 const pages = new Set<chrome.runtime.Port>()
@@ -14,12 +16,25 @@ const agents = createAgentRelay({
   badgesChanged: () => void updateBadges(),
 })
 
-chrome.action.onClicked.addListener((tab) => {
-  // Before setup (or while the relay refuses this browser, or speaks another version) a click can't reach an agent:
-  // show the onboarding page, which says what to do, instead of queueing it silently.
+/**
+ * Lends a tab to agents, or takes it back: the toolbar popup's switch and the keyboard shortcut. Before setup (or while
+ * the relay refuses this browser, or speaks another version) it can't reach an agent: show the onboarding page, which
+ * says what to do, instead of queueing it silently.
+ */
+function toggleTab(tabId: number | undefined) {
   const { status } = agents.state()
   if (status === "unpaired" || status === "untrusted" || status === "incompatible") return void openOnboarding()
-  if (tab.id !== undefined) agents.attachTab(tab.id)
+  if (tabId !== undefined) void agents.attachTab(tabId)
+}
+
+// The button opens the toolbar popup (popup.html); this fires only if a build ships without it.
+chrome.action.onClicked.addListener((tab) => toggleTab(tab.id))
+
+// The keyboard shortcut keeps the one-step lend the button used to be (chrome://extensions/shortcuts to change it).
+chrome.commands?.onCommand.addListener((command, tab) => {
+  if (command !== TOGGLE_TAB_COMMAND) return
+  if (tab?.id !== undefined) return toggleTab(tab.id)
+  void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([active]) => toggleTab(active?.id))
 })
 
 declare const __OPENCODE_BROWSER_TEST_HOOKS__: boolean
@@ -44,6 +59,8 @@ chrome.runtime.onConnect.addListener((port) => {
     if (typeof message !== "object" || message === null) return
     if (message.type === "agents.reconnect") agents.reconnect()
     if (message.type === "tabs.cleanup") void TabCleanup.cleanup({ minutes: 0 })
+    if (message.type === "tab.toggle" && typeof message.tabId === "number") toggleTab(message.tabId)
+    if (message.type === "onboarding.open") void openOnboarding()
     if (message.type === "autoUpdate.set") agents.setAutoUpdate(message.mode)
     if (message.type === "pairing.link")
       void agents.pairLink(message.code, message.port).then((ok) => post(port, { type: "pairing.link.result", ok }))
@@ -99,7 +116,7 @@ async function updateBadges(tabs?: chrome.tabs.Tab[]) {
         .setBadgeBackgroundColor({ tabId: tab.id, color: BADGE_COLORS[badge?.text ?? ""] ?? BADGE_COLORS.default })
         .catch(() => undefined)
       await chrome.action
-        .setTitle({ tabId: tab.id, title: badge?.title ?? "OpenCode Browse · Click to let agents use this tab" })
+        .setTitle({ tabId: tab.id, title: badge?.title ?? "OpenCode Browse" })
         .catch(() => undefined)
     }),
   )

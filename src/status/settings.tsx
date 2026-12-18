@@ -25,6 +25,7 @@ import {
   LABS_PDF_KEY,
   LABS_PROFILE_NAMES_KEY,
   MUTE_TABS_KEY,
+  VIRTUAL_CURSOR_KEY,
   agentGroupCollapse,
   agentGrouping,
   agentWindowPlacement,
@@ -35,6 +36,7 @@ import {
   labToggle,
   muteTabs,
   selfUpdatingInstall,
+  virtualCursor,
   type AgentGroupCollapse,
   type AgentGrouping,
   type AgentRelayState,
@@ -59,6 +61,7 @@ function Settings() {
   const [idle, setIdle] = createStored(IDLE_MINUTES_KEY, idleMinutesSetting)
   const [muted, setMuted] = createStored(MUTE_TABS_KEY, muteTabs)
   const [human, setHuman] = createStored(HUMAN_INPUT_KEY, humanInput)
+  const [cursor, setCursor] = createStored(VIRTUAL_CURSOR_KEY, virtualCursor)
   const [notifications, setNotifications] = createStored(HANDOFF_NOTIFICATIONS_KEY, handoffNotifications)
   const [labsPdf, setLabsPdf] = createStored(LABS_PDF_KEY, labToggle)
   const [labsProfileNames, setLabsProfileNames] = createStored(LABS_PROFILE_NAMES_KEY, labToggle)
@@ -213,6 +216,14 @@ function Settings() {
             onChange={(on) => setHuman(on ? "on" : "off")}
           >
             Human-like input
+          </Switch>
+        </Row>
+        <Row
+          label="Show virtual cursor"
+          description="Draws a cursor where agents move and click, so you can follow along. Sites can see it on the page; screenshots for the agent leave it out."
+        >
+          <Switch hideLabel checked={cursor() === "on"} onChange={(on) => setCursor(on ? "on" : "off")}>
+            Show virtual cursor
           </Switch>
         </Row>
       </Section>

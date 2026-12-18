@@ -236,6 +236,12 @@ export const HUMAN_INPUT_KEY = "humanInput"
 export type HumanInput = "on" | "off"
 export const humanInput = (value: unknown): HumanInput => (value === "off" ? "off" : "on")
 
+/** Whether a virtual cursor shows on the page where an agent moves and clicks: "on", or "off" (default). Off adds nothing
+ * to the page, so sites can't tell from it that an agent drives the tab. */
+export const VIRTUAL_CURSOR_KEY = "virtualCursor"
+export type VirtualCursor = "on" | "off"
+export const virtualCursor = (value: unknown): VirtualCursor => (value === "on" ? "on" : "off")
+
 /** Whether tabs agents open are muted: "on", or "off" (default). */
 export const MUTE_TABS_KEY = "muteTabs"
 export type MuteTabs = "on" | "off"
@@ -271,6 +277,10 @@ export type FromStatusPage =
   | { type: "relay.connect"; address: string; code: string }
   | { type: "agents.reconnect" }
   | { type: "tabs.cleanup" }
+  /** The toolbar popup's switch: lend this tab to agents, or take it back (what a click on the button did before). */
+  | { type: "tab.toggle"; tabId: number }
+  /** The toolbar popup's link to the setup guide, for a browser that can't reach an agent yet. */
+  | { type: "onboarding.open" }
   /** A one-time code from install's link (welcome.html#code=…), and the relay port when it isn't 19988. */
   | { type: "pairing.link"; code: string; port?: number }
   | { type: "autoUpdate.set"; mode: AutoUpdateMode }

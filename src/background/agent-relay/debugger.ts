@@ -1,6 +1,7 @@
 import { isJsonObject, type JsonObject } from "../../agent-relay/protocol"
 import { DebuggerHub } from "../debugger-hub"
 import { PageScripts } from "../page-scripts"
+import { VirtualCursor } from "../virtual-cursor"
 import type { RelayContext } from "./context"
 import { DETACHED_COMMAND, FOREIGN_FRAME, INTERRUPTED_COMMAND, NAVIGATE_DETACHED, number, sleep, string, text, withTimeout } from "./wire"
 
@@ -113,7 +114,23 @@ export function createRelayDebugger(
     }
   }
 
+  /** A CDP command for a tab; the virtual cursor follows its mouse events and hides for its screenshots. */
   const sendCommand = async (params: JsonObject | undefined): Promise<JsonObject> => {
+    const tabId = typeof params?.tabId === "number" ? params.tabId : undefined
+    const method = typeof params?.method === "string" ? params.method : undefined
+    if (tabId === undefined || method === undefined) return dispatch(params)
+    // Only a screenshot of a tab with a cursor waits (for the page to hide it); every other command reaches Chrome in
+    // this same tick, so a detach right after still finds it in flight.
+    const hiding = VirtualCursor.beforeCommand(tabId, method, isJsonObject(params?.params) ? params.params : undefined)
+    if (hiding) await hiding
+    try {
+      return await dispatch(params)
+    } finally {
+      VirtualCursor.afterCommand(tabId, method)
+    }
+  }
+
+  const dispatch = async (params: JsonObject | undefined): Promise<JsonObject> => {
     const tabId = number(params, "tabId")
     const method = string(params, "method")
     const sessionId = typeof params?.sessionId === "string" ? params.sessionId : undefined

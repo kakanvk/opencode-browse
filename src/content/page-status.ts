@@ -15,6 +15,7 @@
 // uncovered, so the user can sign in with it during the handoff.
 // The toolbar badge shows the other states (ON, RUN).
 import { pageStatusFromJson, type PageStatus } from "../agent-relay/protocol"
+import * as VirtualCursor from "./virtual-cursor"
 
 type Loaded = { __opencodeBrowserPageStatus?: true }
 
@@ -35,6 +36,11 @@ if (!(globalThis as Loaded).__opencodeBrowserPageStatus) {
     // passive commands, so passkey prompts and a site's decoy frames stay untouched.
     if (message.action === "evict-extension-frames") {
       sendResponse({ removed: evictForeignFrames(document) })
+      return
+    }
+    if (typeof message.action === "string" && message.action.startsWith("cursor.")) {
+      VirtualCursor.handle(message as VirtualCursor.CursorMessage)
+      sendResponse({ ok: true })
       return
     }
     if (message.action === "page-status.clear") return clear()

@@ -1,0 +1,72 @@
+import { beforeEach, describe, expect, test } from "bun:test"
+import { installChrome, settle } from "./chrome-stub"
+
+const stub = installChrome()
+const messages: { tabId: number; message: { action: string } & Record<string, unknown> }[] = []
+;(stub.chrome.tabs as unknown as { sendMessage: (tabId: number, message: never) => Promise<unknown> }).sendMessage = async (
+  tabId,
+  message,
+) => {
+  messages.push({ tabId, message })
+  return { ok: true }
+}
+const { VirtualCursor } = await import("../src/background/virtual-cursor")
+const tab = (await stub.chrome.windows.create({ url: "https://shop.example/" })).tabs[0]!.id!
+
+const mouse = (type: string, x = 120, y = 80) => VirtualCursor.beforeCommand(tab, "Input.dispatchMouseEvent", { type, x, y })
+
+beforeEach(async () => {
+  await stub.chrome.storage.local.set({ virtualCursor: "off" })
+  await settle()
+  messages.length = 0
+})
+
+describe("VirtualCursor", () => {
+  test("off by default: mouse events add nothing to the page", async () => {
+    await stub.chrome.storage.local.remove("virtualCursor")
+    await settle()
+    expect(mouse("mousePressed")).toBeUndefined()
+    await settle()
+    expect(VirtualCursor.isEnabled()).toBe(false)
+    expect(messages).toEqual([])
+  })
+
+  test("on: each mouse event reaches the page without holding up the command", async () => {
+    await stub.chrome.storage.local.set({ virtualCursor: "on" })
+    await settle()
+    expect(mouse("mouseMoved", 10, 20)).toBeUndefined()
+    expect(mouse("mousePressed", 10, 20)).toBeUndefined()
+    expect(mouse("mouseReleased", 10, 20)).toBeUndefined()
+    await settle()
+    expect(messages.map((entry) => entry.message)).toEqual([
+      { action: "cursor.event", kind: "move", x: 10, y: 20 },
+      { action: "cursor.event", kind: "down", x: 10, y: 20 },
+      { action: "cursor.event", kind: "up", x: 10, y: 20 },
+    ])
+  })
+
+  test("a screenshot hides the cursor first and shows it again after; other commands never wait", async () => {
+    await stub.chrome.storage.local.set({ virtualCursor: "on" })
+    await settle()
+    mouse("mouseMoved")
+    await settle()
+    messages.length = 0
+    expect(VirtualCursor.beforeCommand(tab, "Runtime.evaluate", {})).toBeUndefined()
+    await VirtualCursor.beforeCommand(tab, "Page.captureScreenshot", {})
+    expect(messages.map((entry) => entry.message.action)).toEqual(["cursor.hide"])
+    VirtualCursor.afterCommand(tab, "Page.captureScreenshot")
+    await settle()
+    expect(messages.map((entry) => entry.message.action)).toEqual(["cursor.hide", "cursor.show"])
+  })
+
+  test("turning it off clears the cursor from pages that drew one", async () => {
+    await stub.chrome.storage.local.set({ virtualCursor: "on" })
+    await settle()
+    mouse("mouseMoved")
+    await settle()
+    messages.length = 0
+    await stub.chrome.storage.local.set({ virtualCursor: "off" })
+    await settle()
+    expect(messages).toContainEqual({ tabId: tab, message: { action: "cursor.clear" } })
+  })
+})

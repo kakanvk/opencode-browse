@@ -261,11 +261,15 @@ extension from your browser to finish.
   browse leaves a new tab (or window) behind when it would close the last one.
 - **Relay restarts keep agent tabs.** The relay saves the tabs agents opened and their options, and takes them back
   when it starts again (after an update, say).
-- **Hand an agent one of your tabs** by clicking the toolbar button on it. The badge shows **ON**; click again to take
-  it back. While an agent works the badge reads **RUN**, and **WAIT** when it needs you. The button always works: a
-  click while an agent runs takes the tab back. The browser's debugging bar (**Cancel**, or **OK** in some browsers)
-  disconnects browse from every tab; browse shows a notification when that happens, and clicking the browse button on a
-  tab lends it again. Chrome's own pages, the Web Store included, can't be lent.
+- **Hand an agent one of your tabs** from the toolbar popup: click the browse button and turn on **Let agents use this
+  tab** (or press **Alt+Shift+B**). The badge shows **ON**; turn it off (or press the shortcut again) to take it back.
+  While an agent works the badge reads **RUN**, and **WAIT** when it needs you. The switch always works: turning it off
+  while an agent runs takes the tab back. The browser's debugging bar (**Cancel**, or **OK** in some browsers)
+  disconnects browse from every tab; browse shows a notification when that happens, and the popup lends a tab again.
+  Chrome's own pages, the Web Store included, can't be lent.
+- **Watch the agent's cursor.** Turn on **Show virtual cursor** in the popup or in Settings, and an arrow follows the
+  agent's mouse on the page, with a ripple on each click. It's off by default: it adds an element to the page, which
+  sites can see. Screenshots for the agent leave it out.
 - **Handoffs:** the page shows a small card with the site's origin. Do the human part, then click **Continue** on the
   card or the toolbar button. While a tab is recorded you get a system notification instead of the card. MCP
   `2026-07-28` clients that advertise `io.modelcontextprotocol/events` can pass `wait: false` and subscribe to the

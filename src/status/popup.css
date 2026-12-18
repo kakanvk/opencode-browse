@@ -1,0 +1,104 @@
+/* The toolbar popup: the connection on one line, then a switch per row (this tab, the virtual cursor), in the settings
+   page's clothes at a popup's width. */
+.popup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 320px;
+  padding: 14px;
+  font-size: 13px;
+  line-height: 20px;
+  letter-spacing: -0.04px;
+}
+
+.popup button {
+  cursor: pointer;
+}
+
+.popup .brand-end {
+  margin-left: auto;
+}
+
+.popup-settings {
+  display: inline-flex;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--v2-icon-icon-muted);
+}
+
+.popup-settings:hover {
+  background: var(--v2-background-bg-layer-02, var(--v2-background-bg-layer-01));
+  color: var(--v2-text-text-base);
+}
+
+.popup-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--v2-text-text-muted);
+}
+
+.popup-status .dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--v2-text-text-faint);
+}
+
+.popup-status[data-state="connected"] .dot {
+  background: var(--v2-state-fg-success);
+}
+
+.popup-status[data-state="connecting"] .dot {
+  background: var(--v2-text-text-accent);
+}
+
+.popup-status:is([data-state="conflict"], [data-state="incompatible"], [data-state="unpaired"], [data-state="untrusted"]) .dot {
+  background: var(--v2-state-fg-warning);
+}
+
+.popup-list {
+  padding-inline: 14px;
+  border-radius: 8px;
+  background: var(--v2-background-bg-layer-01);
+  box-shadow: inset 0 0 0 0.5px var(--v2-border-border-muted);
+}
+
+.popup-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-block: 12px;
+  border-bottom: 0.5px solid var(--v2-border-border-base);
+}
+
+.popup-row:last-child {
+  border-bottom: none;
+}
+
+.popup-row-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.popup-row-label {
+  font-weight: var(--font-weight-medium);
+}
+
+.popup-row-desc {
+  color: var(--v2-text-text-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.popup-hint {
+  color: var(--v2-text-text-faint);
+  font-size: 12px;
+  line-height: 16px;
+}
