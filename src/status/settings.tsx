@@ -26,8 +26,6 @@ import {
   LABS_PROFILE_NAMES_KEY,
   MUTE_TABS_KEY,
   VIRTUAL_CURSOR_KEY,
-  CURSOR_LABEL_KEY,
-  DEFAULT_CURSOR_LABEL,
   agentGroupCollapse,
   agentGrouping,
   agentWindowPlacement,
@@ -39,7 +37,6 @@ import {
   muteTabs,
   selfUpdatingInstall,
   virtualCursor,
-  cursorLabel,
   type AgentGroupCollapse,
   type AgentGrouping,
   type AgentRelayState,
@@ -47,6 +44,7 @@ import {
   type AutoUpdateMode,
 } from "../shared/protocol"
 import { unpackedExtensionId } from "../agent-relay/protocol"
+import { CursorColors, CursorName } from "./cursor-options"
 import { cliUpdateText, describeStatus } from "./describe"
 import { RelayForm } from "./relay-form"
 import { applyColorScheme, Brand, CopyBox, createRelay, createStored, Note, Rich } from "./ui"
@@ -65,12 +63,6 @@ function Settings() {
   const [muted, setMuted] = createStored(MUTE_TABS_KEY, muteTabs)
   const [human, setHuman] = createStored(HUMAN_INPUT_KEY, humanInput)
   const [cursor, setCursor] = createStored(VIRTUAL_CURSOR_KEY, virtualCursor)
-  const [label] = createStored(CURSOR_LABEL_KEY, cursorLabel)
-  // Saved when the field loses focus or on Enter; an empty field shows no badge.
-  const saveLabel = (typed: string) => {
-    const next = typed.trim().slice(0, 32)
-    if (next !== label()) void chrome.storage.local.set({ [CURSOR_LABEL_KEY]: next })
-  }
   const [notifications, setNotifications] = createStored(HANDOFF_NOTIFICATIONS_KEY, handoffNotifications)
   const [labsPdf, setLabsPdf] = createStored(LABS_PDF_KEY, labToggle)
   const [labsProfileNames, setLabsProfileNames] = createStored(LABS_PROFILE_NAMES_KEY, labToggle)
@@ -235,23 +227,14 @@ function Settings() {
             Show virtual cursor
           </Switch>
         </Row>
-        <Row
-          label="Agent name on the cursor"
-          description="Shown in a badge beside the cursor. Leave it empty to show no badge."
-        >
-          <TextInput
-            value={label()}
-            onBlur={(event) => saveLabel(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") event.currentTarget.blur()
-            }}
-            maxlength={32}
-            placeholder={DEFAULT_CURSOR_LABEL}
-            aria-label="Agent name on the cursor"
-            autocomplete="off"
-            spellcheck={false}
-          />
-        </Row>
+        <Show when={cursor() === "on"}>
+          <Row label="Agent name on the cursor" description="Shown in a badge beside the cursor. Leave it empty to show no badge.">
+            <CursorName />
+          </Row>
+          <Row label="Cursor color" description="For the cursor and the glow around the page.">
+            <CursorColors />
+          </Row>
+        </Show>
       </Section>
 
       <Section title="Handoffs">

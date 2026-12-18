@@ -7,6 +7,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Switch } from "@opencode/ui/switch"
 import { VIRTUAL_CURSOR_KEY, virtualCursor, type AgentRelayState } from "../shared/protocol"
+import { CursorColors, CursorName } from "./cursor-options"
 import { applyColorScheme, Brand, createRelay, createStored } from "./ui"
 import "./popup.css"
 
@@ -92,12 +93,22 @@ function Popup() {
           <div class="popup-row">
             <div class="popup-row-text">
               <span class="popup-row-label">Show virtual cursor</span>
-              <span class="popup-row-desc">Draws a cursor where agents click and a glow while they work. Sites can see it. Name it in Settings.</span>
+              <span class="popup-row-desc">Draws a cursor where agents click and a glow while they work. Sites can see it.</span>
             </div>
             <Switch hideLabel checked={cursor() === "on"} onChange={(on) => setCursor(on ? "on" : "off")}>
               Show virtual cursor
             </Switch>
           </div>
+          <Show when={cursor() === "on"}>
+            <div class="popup-row popup-option">
+              <span class="popup-row-label">Agent name</span>
+              <CursorName />
+            </div>
+            <div class="popup-row popup-option">
+              <span class="popup-row-label">Color</span>
+              <CursorColors />
+            </div>
+          </Show>
         </div>
       </Show>
 

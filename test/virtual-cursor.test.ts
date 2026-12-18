@@ -11,7 +11,7 @@ const messages: { tabId: number; message: { action: string } & Record<string, un
   return { ok: true }
 }
 const { VirtualCursor } = await import("../src/background/virtual-cursor")
-const { DEFAULT_CURSOR_LABEL, cursorLabel } = await import("../src/shared/protocol")
+const { CURSOR_COLORS, DEFAULT_CURSOR_LABEL, cursorColor, cursorLabel } = await import("../src/shared/protocol")
 const tab = (await stub.chrome.windows.create({ url: "https://shop.example/" })).tabs[0]!.id!
 
 const mouse = (type: string, x = 120, y = 80) => VirtualCursor.beforeCommand(tab, "Input.dispatchMouseEvent", { type, x, y })
@@ -88,6 +88,16 @@ describe("VirtualCursor", () => {
     VirtualCursor.release(tab)
     await settle()
     expect(messages).toEqual([{ tabId: tab, message: { action: "cursor.clear" } }])
+  })
+})
+
+describe("cursor color", () => {
+  test("unknown or unset is orange; every offered color is kept and is a full hex", () => {
+    for (const value of [undefined, "", "toString", 3]) expect(cursorColor(value)).toBe("orange")
+    for (const [name, shades] of Object.entries(CURSOR_COLORS)) {
+      expect(cursorColor(name) as string).toBe(name)
+      expect(shades.accent).toMatch(/^#[0-9a-f]{6}$/)
+    }
   })
 })
 

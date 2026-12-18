@@ -79,6 +79,14 @@
   border-bottom: none;
 }
 
+.popup-option {
+  justify-content: space-between;
+}
+
+.popup-option [data-component="text-input-v2"] {
+  width: 160px;
+}
+
 .popup-row-text {
   display: flex;
   flex: 1;

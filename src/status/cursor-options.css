@@ -1,0 +1,26 @@
+.cursor-colors {
+  display: flex;
+  gap: 8px;
+}
+
+.cursor-colors input {
+  appearance: none;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--swatch) padding-box;
+  cursor: pointer;
+}
+
+.cursor-colors input:checked {
+  border-color: var(--swatch);
+  background: radial-gradient(circle, var(--swatch) 0 5px, transparent 5.5px);
+}
+
+.cursor-colors input:focus-visible {
+  outline: 2px solid var(--v2-border-border-focus);
+  outline-offset: 2px;
+}

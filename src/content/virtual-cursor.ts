@@ -12,7 +12,7 @@
 // doesn't jump to each one. It chases the latest point on every animation frame, closing a fixed share of the gap per
 // millisecond (exponential smoothing), which turns bursty input into an even glide whatever the event rate.
 
-import { CURSOR_LABEL_KEY, VIRTUAL_CURSOR_KEY, cursorLabel, virtualCursor } from "../shared/protocol"
+import { CURSOR_COLORS, CURSOR_COLOR_KEY, CURSOR_LABEL_KEY, VIRTUAL_CURSOR_KEY, cursorColor, cursorLabel, virtualCursor } from "../shared/protocol"
 
 export type CursorMessage =
   | { action: "cursor.event"; kind: "move" | "down" | "up" | "wheel"; x: number; y: number }
@@ -29,9 +29,12 @@ const FOLLOW_MS = 28
 const GLIDE_MS = 90
 /** The inner shadow stays this long after the agent's last action, so it doesn't flicker between tool calls. */
 const PRESENCE_LINGER_MS = 1500
-/** A loud orange-red that stands out on light and dark pages alike, and a deep shade of it for the side face. */
-const ACCENT = "#ff5a1f"
-const ACCENT_DARK = "#b8270a"
+
+/** The chosen color's shades: the arrow, the badge, the ripple and the inner shadow all take theirs from it. */
+let color: (typeof CURSOR_COLORS)[keyof typeof CURSOR_COLORS] = CURSOR_COLORS[cursorColor(undefined)]
+/** The accent, see-through. */
+const tint = (alpha: number) =>
+  `rgba(${[1, 3, 5].map((at) => parseInt(color.accent.slice(at, at + 2), 16)).join(", ")}, ${alpha})`
 
 const SVG_NS = "http://www.w3.org/2000/svg"
 
@@ -64,15 +67,15 @@ function arrowSvg() {
     for (const [offset, color] of stops) g.appendChild(svgEl("stop", { offset, "stop-color": color }))
     defs.appendChild(g)
   }
-  gradient("browse-cursor-top", [["0", "#ff9a5a"], ["0.55", ACCENT], ["1", "#ff3d1f"]])
-  gradient("browse-cursor-side", [["0", "#e8410f"], ["1", ACCENT_DARK]], "0.4", "1")
+  gradient("browse-cursor-top", [["0", color.light], ["0.55", color.accent], ["1", color.end]])
+  gradient("browse-cursor-side", [["0", color.side], ["1", color.dark]], "0.4", "1")
   svg.appendChild(defs)
   // The outline, round-joined so every corner is soft like a pebble: the body under both faces.
   const outline = "16,18 86,47 58,57 43,84"
   // A white rim around the whole arrow, so it reads against busy pages (photos, video, dense UI).
   svg.appendChild(svgEl("polygon", { points: outline, fill: "#ffffff", stroke: "#ffffff", "stroke-width": "20", "stroke-linejoin": "round" }))
   svg.appendChild(
-    svgEl("polygon", { points: outline, fill: ACCENT_DARK, stroke: ACCENT_DARK, "stroke-width": "12", "stroke-linejoin": "round" }),
+    svgEl("polygon", { points: outline, fill: color.dark, stroke: color.dark, "stroke-width": "12", "stroke-linejoin": "round" }),
   )
   // The side face (tip, ridge end, bottom point) and the lit top face (tip, right point, ridge end).
   svg.appendChild(svgEl("polygon", { points: "16,18 58,57 43,84", fill: "url(#browse-cursor-side)", stroke: "url(#browse-cursor-side)", "stroke-width": "6", "stroke-linejoin": "round" }))
@@ -107,14 +110,16 @@ let lastActive = 0
 let shadeTimer: ReturnType<typeof setTimeout> | undefined
 let recording = false
 
-void chrome.storage.local.get([VIRTUAL_CURSOR_KEY, CURSOR_LABEL_KEY]).then((stored) => {
+void chrome.storage.local.get([VIRTUAL_CURSOR_KEY, CURSOR_LABEL_KEY, CURSOR_COLOR_KEY]).then((stored) => {
   enabled = virtualCursor(stored[VIRTUAL_CURSOR_KEY]) === "on"
   setLabel(cursorLabel(stored[CURSOR_LABEL_KEY]))
+  setColor(stored[CURSOR_COLOR_KEY])
   updateShade()
 })
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return
   if (CURSOR_LABEL_KEY in changes) setLabel(cursorLabel(changes[CURSOR_LABEL_KEY]?.newValue))
+  if (CURSOR_COLOR_KEY in changes) setColor(changes[CURSOR_COLOR_KEY]?.newValue)
   if (VIRTUAL_CURSOR_KEY in changes) {
     enabled = virtualCursor(changes[VIRTUAL_CURSOR_KEY]?.newValue) === "on"
     if (!enabled) clear()
@@ -131,8 +136,11 @@ function create(): Parts | undefined {
     display: "block",
     position: "fixed",
     inset: "0",
-    width: "100vw",
-    height: "100vh",
+    // Not 100vw: that runs under the page's scrollbar, which would cover the inner shadow's right edge.
+    width: "auto",
+    height: "auto",
+    "max-width": "none",
+    "max-height": "none",
     margin: "0",
     padding: "0",
     border: "0",
@@ -153,7 +161,6 @@ function create(): Parts | undefined {
     position: "absolute",
     inset: "0",
     "pointer-events": "none",
-    "box-shadow": `inset 0 0 0 2px rgba(255, 90, 31, 0.55), inset 0 0 28px 4px rgba(255, 90, 31, 0.35), inset 0 0 120px 10px rgba(255, 90, 31, 0.18)`,
     opacity: "0",
     transition: "opacity 400ms ease",
   })
@@ -179,10 +186,7 @@ function create(): Parts | undefined {
     height: `${SIZE}px`,
     "transform-origin": `${TIP.x}px ${TIP.y}px`,
     transition: "transform 120ms ease",
-    // A dark contact shadow for depth, then a wide orange glow so the cursor stands out on any background.
-    filter: "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)) drop-shadow(0 0 6px rgba(255, 90, 31, 0.9)) drop-shadow(0 0 14px rgba(255, 90, 31, 0.6))",
   })
-  arrow.appendChild(arrowSvg())
   // The agent's name: a pill right of the arrow (draw() places it), white text on the accent colour.
   const badge = document.createElement("div")
   imp(badge, {
@@ -191,7 +195,6 @@ function create(): Parts | undefined {
     top: "5px",
     padding: "3px 10px",
     "border-radius": "999px",
-    background: `linear-gradient(180deg, #ff7a3d, ${ACCENT})`,
     color: "#ffffff",
     "font-family": "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
     "font-size": "12px",
@@ -199,7 +202,6 @@ function create(): Parts | undefined {
     "line-height": "16px",
     "letter-spacing": "0.1px",
     "white-space": "nowrap",
-    "box-shadow": "0 0 0 1.5px #ffffff, 0 2px 6px rgba(0, 0, 0, 0.35), 0 0 12px rgba(255, 90, 31, 0.7)",
     display: label ? "block" : "none",
   })
   badge.textContent = label
@@ -214,6 +216,7 @@ function create(): Parts | undefined {
     // An older browser, or a document that refuses it: the fixed layer with the highest z-index still covers the page.
   }
   parts = { host, shade, ripples, mover, arrow, badge }
+  paint()
   badgeWidth = badge.offsetWidth
   return parts
 }
@@ -227,6 +230,28 @@ function ensure() {
   return create()
 }
 
+function setColor(stored: unknown) {
+  color = CURSOR_COLORS[cursorColor(stored)]
+  paint()
+}
+
+/** Puts the chosen color on everything drawn. */
+function paint() {
+  if (!parts) return
+  imp(parts.shade, {
+    "box-shadow": `inset 0 0 0 2px ${tint(0.55)}, inset 0 0 28px 4px ${tint(0.35)}, inset 0 0 120px 10px ${tint(0.18)}`,
+  })
+  // A dark contact shadow for depth, then a wide glow so the cursor stands out on any background.
+  imp(parts.arrow, {
+    filter: `drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)) drop-shadow(0 0 6px ${tint(0.9)}) drop-shadow(0 0 14px ${tint(0.6)})`,
+  })
+  parts.arrow.replaceChildren(arrowSvg())
+  imp(parts.badge, {
+    background: `linear-gradient(180deg, color-mix(in srgb, ${color.accent} 60%, ${color.light}), ${color.accent})`,
+    "box-shadow": `0 0 0 1.5px #ffffff, 0 2px 6px rgba(0, 0, 0, 0.35), 0 0 12px ${tint(0.7)}`,
+  })
+}
+
 function setLabel(next: string) {
   label = next
   if (!parts) return
@@ -238,9 +263,11 @@ function setLabel(next: string) {
 
 function draw() {
   if (!parts || !pos) return
+  // The page without its scrollbar; read before anything is written, so it costs no extra layout.
+  const width = parts.host.clientWidth
   imp(parts.mover, { transform: `translate3d(${pos.x - TIP.x}px, ${pos.y - TIP.y}px, 0)` })
   // Right of the arrow, or left of it where the window ends.
-  const flip = pos.x - TIP.x + SIZE + BADGE_GAP + badgeWidth > window.innerWidth
+  const flip = pos.x - TIP.x + SIZE + BADGE_GAP + badgeWidth > width
   imp(parts.badge, { transform: `translateX(${flip ? -badgeWidth - BADGE_GAP : SIZE + BADGE_GAP}px)` })
 }
 
@@ -276,8 +303,8 @@ function ripple(x: number, y: number) {
     width: "28px",
     height: "28px",
     "border-radius": "50%",
-    border: `2px solid ${ACCENT}`,
-    background: "rgba(255, 90, 31, 0.18)",
+    border: `2px solid ${color.accent}`,
+    background: tint(0.18),
     "pointer-events": "none",
     "box-sizing": "border-box",
   })
