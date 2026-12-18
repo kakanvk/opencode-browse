@@ -1,6 +1,6 @@
 // The virtual cursor's name and color, shown while it's on: the same two controls in the toolbar popup and in Settings,
 // and a live preview of them under the two.
-import { createResource, For, onCleanup, onMount, Show } from "solid-js"
+import { createResource, For, Show } from "solid-js"
 import { TextInput } from "@opencode/ui/text-input"
 import { BADGE_GAP, BADGE_STYLE, RIPPLE_SIZE, SIZE, TIP, arrowFilter, arrowSvg, badgePaint, ripplePaint, tint } from "../shared/cursor-art"
 import {
@@ -70,42 +70,32 @@ export function CursorPreview() {
   const [label] = createStored(CURSOR_LABEL_KEY, cursorLabel)
   const [color] = createStored(CURSOR_COLOR_KEY, cursorColor)
   const shades = () => CURSOR_COLORS[color()]
-  let stage!: HTMLDivElement
-  let mover!: HTMLDivElement
-  // How far right the cursor can go with its name still in view; the name and the settings page's width both change it.
-  onMount(() => {
-    const sizes = new ResizeObserver(() =>
-      stage.style.setProperty("--travel", `${Math.max(0, stage.clientWidth - mover.offsetWidth - 40)}px`),
-    )
-    sizes.observe(stage)
-    sizes.observe(mover)
-    onCleanup(() => sizes.disconnect())
-  })
   return (
     <div
       class="cursor-preview"
       role="img"
       aria-label={`Preview: ${CURSOR_COLORS[color()].label} cursor${label() ? ` named ${label()}` : ""}`}
-      ref={stage}
       style={{ "box-shadow": `inset 0 0 0 1.5px ${tint(shades(), 0.55)}, inset 0 0 22px 2px ${tint(shades(), 0.35)}` }}
     >
       <div class="cursor-preview-x">
-        <div class="cursor-preview-y" ref={mover}>
-          <div
-            class="cursor-preview-ripple"
-            style={{ ...ripplePaint(shades()), left: `${TIP.x - RIPPLE_SIZE / 2}px`, top: `${TIP.y - RIPPLE_SIZE / 2}px` }}
-          />
-          <div
-            class="cursor-preview-arrow"
-            style={{ width: `${SIZE}px`, height: `${SIZE}px`, filter: arrowFilter(shades()), "transform-origin": `${TIP.x}px ${TIP.y}px` }}
-          >
-            {arrowSvg(shades())}
+        <div class="cursor-preview-pull">
+          <div class="cursor-preview-y">
+            <div
+              class="cursor-preview-ripple"
+              style={{ ...ripplePaint(shades()), left: `${TIP.x - RIPPLE_SIZE / 2}px`, top: `${TIP.y - RIPPLE_SIZE / 2}px` }}
+            />
+            <div
+              class="cursor-preview-arrow"
+              style={{ width: `${SIZE}px`, height: `${SIZE}px`, filter: arrowFilter(shades()), "transform-origin": `${TIP.x}px ${TIP.y}px` }}
+            >
+              {arrowSvg(shades())}
+            </div>
+            <Show when={label()}>
+              <span class="cursor-preview-badge" style={{ ...BADGE_STYLE, ...badgePaint(shades()), "margin-left": `${BADGE_GAP}px` }}>
+                {label()}
+              </span>
+            </Show>
           </div>
-          <Show when={label()}>
-            <span class="cursor-preview-badge" style={{ ...BADGE_STYLE, ...badgePaint(shades()), "margin-left": `${BADGE_GAP}px` }}>
-              {label()}
-            </span>
-          </Show>
         </div>
       </div>
     </div>

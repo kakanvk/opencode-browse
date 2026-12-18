@@ -37,17 +37,26 @@
   transition: box-shadow 250ms ease;
 }
 
-.cursor-preview-x,
-.cursor-preview-y {
-  width: max-content;
-  will-change: transform;
-}
-
+/* The lane spans the stage and moves right by a share of its own width, while the cursor in it is pulled back by the same
+   share of its width: together they cross exactly the free space, whatever the stage's width and the name's length. No
+   script measures it: Chrome kept drawing a running animation with the variable's value from when it started. */
 .cursor-preview-x {
   position: absolute;
   top: 16px;
+  right: 20px;
   left: 20px;
   animation: cursor-preview-x 5.6s infinite;
+}
+
+.cursor-preview-pull {
+  width: max-content;
+  animation: cursor-preview-pull 5.6s infinite;
+}
+
+.cursor-preview-x,
+.cursor-preview-pull,
+.cursor-preview-y {
+  will-change: transform;
 }
 
 .cursor-preview-y {
@@ -82,8 +91,16 @@
 
 @keyframes cursor-preview-x {
   0%, 6% { transform: translateX(0); animation-timing-function: cubic-bezier(0.45, 0, 0.2, 1); }
-  28%, 40% { transform: translateX(var(--travel, 0)); animation-timing-function: cubic-bezier(0.5, 0, 0.25, 1); }
-  62%, 74% { transform: translateX(calc(var(--travel, 0px) * 0.3)); animation-timing-function: cubic-bezier(0.45, 0, 0.3, 1); }
+  28%, 40% { transform: translateX(100%); animation-timing-function: cubic-bezier(0.5, 0, 0.25, 1); }
+  62%, 74% { transform: translateX(30%); animation-timing-function: cubic-bezier(0.45, 0, 0.3, 1); }
+  94%, 100% { transform: translateX(0); }
+}
+
+/* The same times and easings as the lane's, so the two add up at every moment. */
+@keyframes cursor-preview-pull {
+  0%, 6% { transform: translateX(0); animation-timing-function: cubic-bezier(0.45, 0, 0.2, 1); }
+  28%, 40% { transform: translateX(-100%); animation-timing-function: cubic-bezier(0.5, 0, 0.25, 1); }
+  62%, 74% { transform: translateX(-30%); animation-timing-function: cubic-bezier(0.45, 0, 0.3, 1); }
   94%, 100% { transform: translateX(0); }
 }
 
@@ -112,7 +129,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cursor-preview :is(.cursor-preview-x, .cursor-preview-y, .cursor-preview-arrow, .cursor-preview-ripple) {
+  .cursor-preview :is(.cursor-preview-x, .cursor-preview-pull, .cursor-preview-y, .cursor-preview-arrow, .cursor-preview-ripple) {
     animation: none;
   }
   .cursor-preview-x {
