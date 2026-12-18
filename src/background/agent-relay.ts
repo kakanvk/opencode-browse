@@ -55,6 +55,7 @@ import { HandoffNotice } from "./handoff-notice"
 import { PageScripts } from "./page-scripts"
 import { TabCleanup } from "./tab-cleanup"
 import { ToolbarNotice } from "./toolbar-notice"
+import { VirtualCursor } from "./virtual-cursor"
 
 export type { AgentBadge }
 
@@ -87,6 +88,7 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
       ctx.pageStatuses.delete(tabId)
       void HandoffNotice.clear(tabId)
       void ToolbarNotice.clear(tabId)
+      if (known) VirtualCursor.release(tabId)
       if (known) ctx.notify()
     },
     reload: () => {
@@ -334,6 +336,7 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
           ms: lasted,
         })
       ctx.info = emptyRelayInfo()
+      if (openedAt !== undefined && VirtualCursor.isEnabled()) VirtualCursor.clearAll()
       // Only a refusal (4006) during pairing counts; a relay that wasn't there yet gets the same try next time.
       handshake.onCloseRefusal(current, event.code)
       if (event.code === 4002 && event.reason === "Extension hello required") {

@@ -41,6 +41,8 @@ const imp = (el: HTMLElement | SVGElement, props: Record<string, string>) => {
 
 /** The cursor's size on the page, in CSS pixels, and where its tip sits in it (the point that lands on x, y). */
 const SIZE = 32
+/** Between the arrow and the name badge. */
+const BADGE_GAP = 5
 const TIP = { x: (16 / 100) * SIZE, y: (18 / 100) * SIZE }
 
 const svgEl = (name: string, attrs: Record<string, string>) => {
@@ -84,6 +86,8 @@ function arrowSvg() {
 type Parts = { host: HTMLElement; shade: HTMLElement; ripples: HTMLElement; mover: HTMLElement; arrow: HTMLElement; badge: HTMLElement }
 
 let parts: Parts | undefined
+/** Read once per name, not per frame: reading a size makes the page lay out. */
+let badgeWidth = 0
 let enabled = false
 let label = cursorLabel(undefined)
 let hidden = false
@@ -179,12 +183,12 @@ function create(): Parts | undefined {
     filter: "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)) drop-shadow(0 0 6px rgba(255, 90, 31, 0.9)) drop-shadow(0 0 14px rgba(255, 90, 31, 0.6))",
   })
   arrow.appendChild(arrowSvg())
-  // The agent's name: a pill just below and right of the arrow, white text on the accent colour.
+  // The agent's name: a pill right of the arrow (draw() places it), white text on the accent colour.
   const badge = document.createElement("div")
   imp(badge, {
     position: "absolute",
-    left: `${SIZE - 10}px`,
-    top: `${SIZE - 9}px`,
+    left: "0",
+    top: "5px",
     padding: "3px 10px",
     "border-radius": "999px",
     background: `linear-gradient(180deg, #ff7a3d, ${ACCENT})`,
@@ -210,6 +214,7 @@ function create(): Parts | undefined {
     // An older browser, or a document that refuses it: the fixed layer with the highest z-index still covers the page.
   }
   parts = { host, shade, ripples, mover, arrow, badge }
+  badgeWidth = badge.offsetWidth
   return parts
 }
 
@@ -227,11 +232,16 @@ function setLabel(next: string) {
   if (!parts) return
   parts.badge.textContent = next
   imp(parts.badge, { display: next ? "block" : "none" })
+  badgeWidth = parts.badge.offsetWidth
+  draw()
 }
 
 function draw() {
   if (!parts || !pos) return
   imp(parts.mover, { transform: `translate3d(${pos.x - TIP.x}px, ${pos.y - TIP.y}px, 0)` })
+  // Right of the arrow, or left of it where the window ends.
+  const flip = pos.x - TIP.x + SIZE + BADGE_GAP + badgeWidth > window.innerWidth
+  imp(parts.badge, { transform: `translateX(${flip ? -badgeWidth - BADGE_GAP : SIZE + BADGE_GAP}px)` })
 }
 
 function tick(now: number) {
@@ -328,7 +338,14 @@ function clear() {
   parts?.host.remove()
   parts = undefined
   pos = target = lastFrame = undefined
-  pressed = visible = false
+  pressed = visible = hidden = false
+}
+
+/** Agents no longer drive the tab, and no status may follow to say so: forget that one was working, too. */
+function release() {
+  running = false
+  lastActive = 0
+  clear()
 }
 
 /**
@@ -351,7 +368,7 @@ export function handle(message: CursorMessage) {
     case "cursor.show":
       return setHidden(false)
     case "cursor.clear":
-      return clear()
+      return release()
     case "cursor.event": {
       const { kind, x, y } = message
       if (!Number.isFinite(x) || !Number.isFinite(y)) return

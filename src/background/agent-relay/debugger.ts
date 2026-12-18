@@ -119,7 +119,7 @@ export function createRelayDebugger(
     const tabId = typeof params?.tabId === "number" ? params.tabId : undefined
     const method = typeof params?.method === "string" ? params.method : undefined
     if (tabId === undefined || method === undefined) return dispatch(params)
-    // Only a screenshot of a tab with a cursor waits (for the page to hide it); every other command reaches Chrome in
+    // Only a screenshot with the cursor setting on waits (for the page to hide it); every other command reaches Chrome in
     // this same tick, so a detach right after still finds it in flight.
     const hiding = VirtualCursor.beforeCommand(tabId, method, isJsonObject(params?.params) ? params.params : undefined)
     if (hiding) await hiding

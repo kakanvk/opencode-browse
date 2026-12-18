@@ -5,9 +5,9 @@ import { DebuggerHub } from "./debugger-hub"
 import { PageScripts } from "./page-scripts"
 
 // The virtual cursor (off by default): with it on, the page-status script draws a cursor where an agent's mouse events
-// land, so the user can follow what the agent does. Every agent mouse event already passes through this worker as a
+// land, and a glow around the page while the agent works in it, so the user can follow what the agent does. Every agent mouse event already passes through this worker as a
 // CDP `Input.dispatchMouseEvent` (agent-relay/debugger.ts), in the top frame's CSS pixels, so the cursor needs nothing
-// from the relay. Screenshots hide it first, so the model never sees a cursor that isn't the page's.
+// from the relay. Screenshots hide it first, so the model never sees a cursor or a glow that isn't the page's.
 
 const MOUSE = "Input.dispatchMouseEvent"
 const SCREENSHOT = "Page.captureScreenshot"
@@ -23,7 +23,7 @@ const KINDS: Record<string, CursorEvent> = {
 }
 
 let enabled = false
-/** Tabs whose page was sent a cursor event, so turning the setting off clears them and screenshots know to hide it. */
+/** Tabs whose page was sent a cursor event, so turning the setting off clears them. */
 const drawn = new Set<number>()
 
 void chrome.storage.local.get(VIRTUAL_CURSOR_KEY).then((stored) => {
@@ -45,8 +45,8 @@ function number(value: unknown) {
 
 /**
  * Called for every CDP command the relay sends to a tab, before it goes to Chrome. Mouse events are passed to the page
- * without waiting; a screenshot of a tab with a cursor returns a promise that settles once the page hid it (or after a
- * short timeout). Every other command returns nothing, so it goes to Chrome without waiting a tick.
+ * without waiting; with the setting on, a screenshot returns a promise that settles once the page hid the cursor and the
+ * glow (or after a short timeout). Every other command returns nothing, so it goes to Chrome without waiting a tick.
  */
 export function beforeCommand(tabId: number, method: string, params: Record<string, unknown> | undefined): Promise<unknown> | undefined {
   if (method === MOUSE) {
@@ -59,7 +59,8 @@ export function beforeCommand(tabId: number, method: string, params: Record<stri
     void PageScripts.send(tabId, { action: "cursor.event", kind, x, y }).catch(() => undefined)
     return
   }
-  if (method !== SCREENSHOT || !drawn.has(tabId)) return
+  // Not only tabs with a cursor: the glow shows in any tab an agent works in.
+  if (method !== SCREENSHOT || !enabled) return
   return Promise.race([
     chrome.tabs.sendMessage(tabId, { action: "cursor.hide" }).catch(() => undefined),
     new Promise((resolve) => setTimeout(resolve, HIDE_TIMEOUT_MS)),
@@ -68,11 +69,18 @@ export function beforeCommand(tabId: number, method: string, params: Record<stri
 
 /** Called once the command settled (either way): a screenshot shows the cursor again. */
 export function afterCommand(tabId: number, method: string) {
-  if (method !== SCREENSHOT || !drawn.has(tabId)) return
+  if (method !== SCREENSHOT || !enabled) return
   void chrome.tabs.sendMessage(tabId, { action: "cursor.show" }).catch(() => undefined)
 }
 
-function clearAll() {
+/** Agents no longer drive the tab (the user took it back, or it closed): its cursor and glow go. */
+export function release(tabId: number) {
+  drawn.delete(tabId)
+  if (enabled) void chrome.tabs.sendMessage(tabId, { action: "cursor.clear" }).catch(() => undefined)
+}
+
+/** Clears every agent tab: the setting went off, or the relay is gone and can't say that its agents stopped. */
+export function clearAll() {
   const tabs = new Set([...drawn, ...DebuggerHub.attachedTabs()])
   drawn.clear()
   for (const tabId of tabs) void chrome.tabs.sendMessage(tabId, { action: "cursor.clear" }).catch(() => undefined)

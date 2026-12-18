@@ -11,6 +11,7 @@ const messages: { tabId: number; message: { action: string } & Record<string, un
   return { ok: true }
 }
 const { VirtualCursor } = await import("../src/background/virtual-cursor")
+const { DEFAULT_CURSOR_LABEL, cursorLabel } = await import("../src/shared/protocol")
 const tab = (await stub.chrome.windows.create({ url: "https://shop.example/" })).tabs[0]!.id!
 
 const mouse = (type: string, x = 120, y = 80) => VirtualCursor.beforeCommand(tab, "Input.dispatchMouseEvent", { type, x, y })
@@ -68,5 +69,33 @@ describe("VirtualCursor", () => {
     await stub.chrome.storage.local.set({ virtualCursor: "off" })
     await settle()
     expect(messages).toContainEqual({ tabId: tab, message: { action: "cursor.clear" } })
+  })
+
+  test("a screenshot hides the glow in a tab that never had a mouse event", async () => {
+    await stub.chrome.storage.local.set({ virtualCursor: "on" })
+    await settle()
+    messages.length = 0
+    await VirtualCursor.beforeCommand(tab + 1, "Page.captureScreenshot", {})
+    VirtualCursor.afterCommand(tab + 1, "Page.captureScreenshot")
+    await settle()
+    expect(messages.map((entry) => entry.message.action)).toEqual(["cursor.hide", "cursor.show"])
+  })
+
+  test("a tab agents no longer drive is cleared", async () => {
+    await stub.chrome.storage.local.set({ virtualCursor: "on" })
+    await settle()
+    messages.length = 0
+    VirtualCursor.release(tab)
+    await settle()
+    expect(messages).toEqual([{ tabId: tab, message: { action: "cursor.clear" } }])
+  })
+})
+
+describe("cursor label", () => {
+  test("unset is the default, empty hides the badge, long names are cut", () => {
+    expect(cursorLabel(undefined)).toBe(DEFAULT_CURSOR_LABEL)
+    expect(cursorLabel("   ")).toBe("")
+    expect(cursorLabel("  Trợ lý  ")).toBe("Trợ lý")
+    expect(cursorLabel("x".repeat(60))).toHaveLength(32)
   })
 })

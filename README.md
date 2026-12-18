@@ -268,8 +268,9 @@ extension from your browser to finish.
   disconnects browse from every tab; browse shows a notification when that happens, and the popup lends a tab again.
   Chrome's own pages, the Web Store included, can't be lent.
 - **Watch the agent's cursor.** Turn on **Show virtual cursor** in the popup or in Settings, and an arrow follows the
-  agent's mouse on the page, with a ripple on each click. It's off by default: it adds an element to the page, which
-  sites can see. Screenshots for the agent leave it out.
+  agent's mouse on the page, with its name beside it (`opencode`; change it in Settings, or empty it for none) and a ripple on each
+  click, and the edge of the page glows while an agent works in it. It's off by default: it adds an element to the page,
+  which sites can see. Screenshots for the agent leave it out.
 - **Handoffs:** the page shows a small card with the site's origin. Do the human part, then click **Continue** on the
   card or the toolbar button. While a tab is recorded you get a system notification instead of the card. MCP
   `2026-07-28` clients that advertise `io.modelcontextprotocol/events` can pass `wait: false` and subscribe to the

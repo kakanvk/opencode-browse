@@ -92,7 +92,7 @@ function Popup() {
           <div class="popup-row">
             <div class="popup-row-text">
               <span class="popup-row-label">Show virtual cursor</span>
-              <span class="popup-row-desc">Draws a cursor where agents move and click. Sites can see it on the page.</span>
+              <span class="popup-row-desc">Draws a cursor where agents click and a glow while they work. Sites can see it. Name it in Settings.</span>
             </div>
             <Switch hideLabel checked={cursor() === "on"} onChange={(on) => setCursor(on ? "on" : "off")}>
               Show virtual cursor
