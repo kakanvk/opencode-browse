@@ -1,10 +1,18 @@
-// The virtual cursor: an arrow drawn where an agent's mouse events land, with a ripple on each press, so the user can
-// follow what an agent does in a tab. The background sends it every agent mouse event while the setting is on
-// (src/background/virtual-cursor.ts), and hides it around screenshots.
+// The virtual cursor: an arrow drawn where an agent's mouse events land, with the agent's name in a badge beside it and
+// a ripple on each press, so the user can follow what an agent does in a tab; and a soft inner shadow around the page
+// while an agent is working in it. The background sends it every agent mouse event while the setting is on
+// (src/background/virtual-cursor.ts) and hides it around screenshots; the page status (running, waiting) comes from
+// page-status.ts.
 //
 // Like the handoff card it lives in the extension's isolated world, in a closed shadow root on a host element without
 // an id, styled inline (no style sheets, so a strict CSP can't stop it), and it never takes a click: pointer-events are
-// off on every element. Nothing is added to the page until the first event, and "cursor.clear" removes it all.
+// off on every element. With the setting off nothing is added to the page, and "cursor.clear" removes it all.
+//
+// Smoothness: mouse events reach the page in uneven bursts (relay, WebSocket, worker, tab message), so the cursor
+// doesn't jump to each one. It chases the latest point on every animation frame, closing a fixed share of the gap per
+// millisecond (exponential smoothing), which turns bursty input into an even glide whatever the event rate.
+
+import { CURSOR_LABEL_KEY, VIRTUAL_CURSOR_KEY, cursorLabel, virtualCursor } from "../shared/protocol"
 
 export type CursorMessage =
   | { action: "cursor.event"; kind: "move" | "down" | "up" | "wheel"; x: number; y: number }
@@ -14,25 +22,22 @@ export type CursorMessage =
 
 /** The cursor fades out after this long without an event, and comes back with the next one. */
 const IDLE_MS = 4000
-/** A jump farther than this after a pause glides there, so a move without a path (human-like input off) can be seen. */
+/** A jump farther than this after a pause glides there more slowly, so a move without a path can be followed. */
 const GLIDE_PX = 40
+/** How fast the cursor closes the gap to the latest point: the time constant of the smoothing, in ms. */
+const FOLLOW_MS = 28
+const GLIDE_MS = 90
+/** The inner shadow stays this long after the agent's last action, so it doesn't flicker between tool calls. */
+const PRESENCE_LINGER_MS = 1500
 /** A loud orange-red that stands out on light and dark pages alike, and a deep shade of it for the side face. */
 const ACCENT = "#ff5a1f"
 const ACCENT_DARK = "#b8270a"
 
-let host: HTMLElement | undefined
-let arrow: HTMLElement | undefined
-let layer: HTMLElement | undefined
-let last: { x: number; y: number; at: number } | undefined
-let idle: ReturnType<typeof setTimeout> | undefined
-let hidden = false
-let pressed = false
+const SVG_NS = "http://www.w3.org/2000/svg"
 
-const imp = (el: HTMLElement, props: Record<string, string>) => {
+const imp = (el: HTMLElement | SVGElement, props: Record<string, string>) => {
   for (const [key, value] of Object.entries(props)) el.style.setProperty(key, value, "important")
 }
-
-const SVG_NS = "http://www.w3.org/2000/svg"
 
 /** The cursor's size on the page, in CSS pixels, and where its tip sits in it (the point that lands on x, y). */
 const SIZE = 32
@@ -62,6 +67,8 @@ function arrowSvg() {
   svg.appendChild(defs)
   // The outline, round-joined so every corner is soft like a pebble: the body under both faces.
   const outline = "16,18 86,47 58,57 43,84"
+  // A white rim around the whole arrow, so it reads against busy pages (photos, video, dense UI).
+  svg.appendChild(svgEl("polygon", { points: outline, fill: "#ffffff", stroke: "#ffffff", "stroke-width": "20", "stroke-linejoin": "round" }))
   svg.appendChild(
     svgEl("polygon", { points: outline, fill: ACCENT_DARK, stroke: ACCENT_DARK, "stroke-width": "12", "stroke-linejoin": "round" }),
   )
@@ -74,11 +81,48 @@ function arrowSvg() {
   return svg
 }
 
-function create() {
+type Parts = { host: HTMLElement; shade: HTMLElement; ripples: HTMLElement; mover: HTMLElement; arrow: HTMLElement; badge: HTMLElement }
+
+let parts: Parts | undefined
+let enabled = false
+let label = cursorLabel(undefined)
+let hidden = false
+let pressed = false
+let visible = false
+/** Where the cursor is drawn, and where it's heading. */
+let pos: { x: number; y: number } | undefined
+let target: { x: number; y: number } | undefined
+let follow = FOLLOW_MS
+let frame: number | undefined
+let lastFrame: number | undefined
+let lastEvent = 0
+let idle: ReturnType<typeof setTimeout> | undefined
+/** The agent is working in the tab (the page status says running), and when it last did something. */
+let running = false
+let lastActive = 0
+let shadeTimer: ReturnType<typeof setTimeout> | undefined
+let recording = false
+
+void chrome.storage.local.get([VIRTUAL_CURSOR_KEY, CURSOR_LABEL_KEY]).then((stored) => {
+  enabled = virtualCursor(stored[VIRTUAL_CURSOR_KEY]) === "on"
+  setLabel(cursorLabel(stored[CURSOR_LABEL_KEY]))
+  updateShade()
+})
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return
+  if (CURSOR_LABEL_KEY in changes) setLabel(cursorLabel(changes[CURSOR_LABEL_KEY]?.newValue))
+  if (VIRTUAL_CURSOR_KEY in changes) {
+    enabled = virtualCursor(changes[VIRTUAL_CURSOR_KEY]?.newValue) === "on"
+    if (!enabled) clear()
+    else updateShade()
+  }
+})
+
+function create(): Parts | undefined {
   const root = document.documentElement
   if (!root) return undefined
-  const el = document.createElement("div")
-  imp(el, {
+  const host = document.createElement("div")
+  imp(host, {
     all: "initial",
     display: "block",
     position: "fixed",
@@ -98,52 +142,122 @@ function create() {
     filter: "none",
     contain: "strict",
   })
-  const shadow = el.attachShadow({ mode: "closed" })
+  const shadow = host.attachShadow({ mode: "closed" })
+  // The inner shadow: a glow in from every edge of the window while the agent works.
+  const shade = document.createElement("div")
+  imp(shade, {
+    position: "absolute",
+    inset: "0",
+    "pointer-events": "none",
+    "box-shadow": `inset 0 0 0 2px rgba(255, 90, 31, 0.55), inset 0 0 28px 4px rgba(255, 90, 31, 0.35), inset 0 0 120px 10px rgba(255, 90, 31, 0.18)`,
+    opacity: "0",
+    transition: "opacity 400ms ease",
+  })
   const ripples = document.createElement("div")
   imp(ripples, { position: "absolute", inset: "0", "pointer-events": "none" })
-  const pointer = document.createElement("div")
-  imp(pointer, {
+  // The mover carries the arrow and the badge together; only the arrow shrinks on a press.
+  const mover = document.createElement("div")
+  imp(mover, {
+    position: "absolute",
+    left: "0",
+    top: "0",
+    "pointer-events": "none",
+    opacity: "0",
+    transition: "opacity 300ms ease",
+    "will-change": "transform",
+  })
+  const arrow = document.createElement("div")
+  imp(arrow, {
     position: "absolute",
     left: "0",
     top: "0",
     width: `${SIZE}px`,
     height: `${SIZE}px`,
-    "pointer-events": "none",
     "transform-origin": `${TIP.x}px ${TIP.y}px`,
-    filter: "drop-shadow(0 2px 3px rgba(0, 0, 0, 0.35)) drop-shadow(0 0 6px rgba(255, 90, 31, 0.45))",
-    transition: "transform 90ms linear, opacity 300ms ease",
-    opacity: "0",
-    "will-change": "transform",
+    transition: "transform 120ms ease",
+    // A dark contact shadow for depth, then a wide orange glow so the cursor stands out on any background.
+    filter: "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)) drop-shadow(0 0 6px rgba(255, 90, 31, 0.9)) drop-shadow(0 0 14px rgba(255, 90, 31, 0.6))",
   })
-  pointer.appendChild(arrowSvg())
-  shadow.append(ripples, pointer)
-  root.appendChild(el)
+  arrow.appendChild(arrowSvg())
+  // The agent's name: a pill just below and right of the arrow, white text on the accent colour.
+  const badge = document.createElement("div")
+  imp(badge, {
+    position: "absolute",
+    left: `${SIZE - 10}px`,
+    top: `${SIZE - 9}px`,
+    padding: "3px 10px",
+    "border-radius": "999px",
+    background: `linear-gradient(180deg, #ff7a3d, ${ACCENT})`,
+    color: "#ffffff",
+    "font-family": "ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+    "font-size": "12px",
+    "font-weight": "600",
+    "line-height": "16px",
+    "letter-spacing": "0.1px",
+    "white-space": "nowrap",
+    "box-shadow": "0 0 0 1.5px #ffffff, 0 2px 6px rgba(0, 0, 0, 0.35), 0 0 12px rgba(255, 90, 31, 0.7)",
+    display: label ? "block" : "none",
+  })
+  badge.textContent = label
+  mover.append(arrow, badge)
+  shadow.append(shade, ripples, mover)
+  root.appendChild(host)
   // In the top layer where the browser has it, so the cursor shows over the page's own modal dialogs too.
   try {
-    el.setAttribute("popover", "manual")
-    el.showPopover()
+    host.setAttribute("popover", "manual")
+    host.showPopover()
   } catch {
     // An older browser, or a document that refuses it: the fixed layer with the highest z-index still covers the page.
   }
-  host = el
-  arrow = pointer
-  layer = ripples
-  return pointer
+  parts = { host, shade, ripples, mover, arrow, badge }
+  return parts
 }
 
-function place(x: number, y: number, glide: boolean) {
-  const fresh = !host?.isConnected
-  const pointer = fresh ? create() : arrow
-  if (!pointer) return
-  imp(pointer, {
-    transition: fresh ? "opacity 300ms ease" : glide ? "transform 380ms cubic-bezier(0.23, 1, 0.32, 1), opacity 300ms ease" : "transform 90ms linear, opacity 300ms ease",
-    transform: `translate(${x - TIP.x}px, ${y - TIP.y}px) scale(${pressed ? 0.85 : 1})`,
-    opacity: "1",
-  })
+/** The parts, created on first use or again if the page removed them. */
+function ensure() {
+  if (parts?.host.isConnected) return parts
+  parts?.host.remove()
+  parts = undefined
+  pos = undefined
+  return create()
+}
+
+function setLabel(next: string) {
+  label = next
+  if (!parts) return
+  parts.badge.textContent = next
+  imp(parts.badge, { display: next ? "block" : "none" })
+}
+
+function draw() {
+  if (!parts || !pos) return
+  imp(parts.mover, { transform: `translate3d(${pos.x - TIP.x}px, ${pos.y - TIP.y}px, 0)` })
+}
+
+function tick(now: number) {
+  frame = undefined
+  if (!pos || !target) return
+  const dt = Math.min(64, now - (lastFrame ?? now - 16))
+  lastFrame = now
+  const share = 1 - Math.exp(-dt / follow)
+  pos = { x: pos.x + (target.x - pos.x) * share, y: pos.y + (target.y - pos.y) * share }
+  if (Math.hypot(target.x - pos.x, target.y - pos.y) < 0.25) {
+    pos = { ...target }
+    follow = FOLLOW_MS
+    draw()
+    lastFrame = undefined
+    return
+  }
+  draw()
+  frame = requestAnimationFrame(tick)
+}
+
+function chase() {
+  if (frame === undefined) frame = requestAnimationFrame(tick)
 }
 
 function ripple(x: number, y: number) {
-  if (!layer) return
+  if (!parts) return
   const ring = document.createElement("div")
   imp(ring, {
     position: "absolute",
@@ -157,7 +271,7 @@ function ripple(x: number, y: number) {
     "pointer-events": "none",
     "box-sizing": "border-box",
   })
-  layer.appendChild(ring)
+  parts.ripples.appendChild(ring)
   const done = () => ring.remove()
   try {
     ring.animate(
@@ -174,25 +288,60 @@ function ripple(x: number, y: number) {
   setTimeout(done, 1500)
 }
 
+function showCursor(on: boolean) {
+  visible = on
+  if (parts) imp(parts.mover, { opacity: on ? "1" : "0" })
+}
+
 function fadeLater() {
   if (idle) clearTimeout(idle)
   idle = setTimeout(() => {
-    if (arrow && !pressed) imp(arrow, { opacity: "0" })
+    if (!pressed) showCursor(false)
   }, IDLE_MS)
+}
+
+/** Shows the inner shadow while the agent runs or just acted, and fades it a little after. */
+function updateShade() {
+  if (shadeTimer) clearTimeout(shadeTimer)
+  shadeTimer = undefined
+  const since = Date.now() - lastActive
+  const on = enabled && !recording && (running || since < PRESENCE_LINGER_MS)
+  if (on) {
+    const shown = ensure()
+    if (shown) imp(shown.shade, { opacity: "1" })
+    if (!running) shadeTimer = setTimeout(updateShade, PRESENCE_LINGER_MS - since + 20)
+  } else if (parts) {
+    imp(parts.shade, { opacity: "0" })
+  }
 }
 
 function setHidden(next: boolean) {
   hidden = next
-  if (host) imp(host, { visibility: next ? "hidden" : "visible" })
+  if (parts) imp(parts.host, { visibility: next ? "hidden" : "visible" })
 }
 
 function clear() {
   if (idle) clearTimeout(idle)
-  idle = undefined
-  host?.remove()
-  host = arrow = layer = undefined
-  last = undefined
-  pressed = false
+  if (shadeTimer) clearTimeout(shadeTimer)
+  if (frame !== undefined) cancelAnimationFrame(frame)
+  idle = shadeTimer = frame = undefined
+  parts?.host.remove()
+  parts = undefined
+  pos = target = lastFrame = undefined
+  pressed = visible = false
+}
+
+/**
+ * The page status from page-status.ts: an agent running in the tab shows the inner shadow; waiting for the user (the
+ * handoff card has its own blue edge) or a recorded tab doesn't.
+ */
+export function presence(state: "attached" | "running" | "waiting" | undefined, isRecording = false) {
+  const wasRunning = running
+  running = state === "running"
+  recording = isRecording
+  if (wasRunning && !running) lastActive = Date.now()
+  if (state === "waiting") lastActive = 0
+  updateShade()
 }
 
 export function handle(message: CursorMessage) {
@@ -206,13 +355,35 @@ export function handle(message: CursorMessage) {
     case "cursor.event": {
       const { kind, x, y } = message
       if (!Number.isFinite(x) || !Number.isFinite(y)) return
+      const shown = ensure()
+      if (!shown) return
       const now = Date.now()
-      const glide = last !== undefined && now - last.at > 120 && Math.hypot(x - last.x, y - last.y) > GLIDE_PX
-      if (kind === "down") pressed = true
-      if (kind === "up") pressed = false
-      place(x, y, glide)
-      if (kind === "down") ripple(x, y)
-      last = { x, y, at: now }
+      if (!pos || !visible) {
+        // Appearing (first event, or after fading out): start right at the point, no glide in from elsewhere.
+        if (frame !== undefined) cancelAnimationFrame(frame)
+        frame = lastFrame = undefined
+        pos = { x, y }
+        target = { x, y }
+        draw()
+        showCursor(true)
+      } else {
+        const far = Math.hypot(x - (target?.x ?? x), y - (target?.y ?? y)) > GLIDE_PX
+        follow = far && now - lastEvent > 120 ? GLIDE_MS : FOLLOW_MS
+        target = { x, y }
+        chase()
+      }
+      if (kind === "down") {
+        pressed = true
+        imp(shown.arrow, { transform: "scale(0.85)" })
+        ripple(x, y)
+      }
+      if (kind === "up") {
+        pressed = false
+        imp(shown.arrow, { transform: "scale(1)" })
+      }
+      lastEvent = now
+      lastActive = now
+      updateShade()
       fadeLater()
     }
   }

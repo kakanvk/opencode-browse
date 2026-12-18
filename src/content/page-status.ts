@@ -43,9 +43,13 @@ if (!(globalThis as Loaded).__opencodeBrowserPageStatus) {
       sendResponse({ ok: true })
       return
     }
-    if (message.action === "page-status.clear") return clear()
+    if (message.action === "page-status.clear") {
+      VirtualCursor.presence(undefined)
+      return clear()
+    }
     const status = "status" in message ? pageStatusFromJson(message.status) : undefined
     if (message.action !== "page-status.set" || !status) return
+    VirtualCursor.presence(status.state, status.recording === true)
     current = status
     completing = undefined
     render()

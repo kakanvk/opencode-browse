@@ -242,6 +242,12 @@ export const VIRTUAL_CURSOR_KEY = "virtualCursor"
 export type VirtualCursor = "on" | "off"
 export const virtualCursor = (value: unknown): VirtualCursor => (value === "on" ? "on" : "off")
 
+/** The name in the badge beside the virtual cursor; unset reads as "opencode", an empty string shows no badge. */
+export const CURSOR_LABEL_KEY = "cursorLabel"
+export const DEFAULT_CURSOR_LABEL = "opencode"
+export const cursorLabel = (value: unknown): string =>
+  typeof value === "string" ? value.trim().slice(0, 32) : DEFAULT_CURSOR_LABEL
+
 /** Whether tabs agents open are muted: "on", or "off" (default). */
 export const MUTE_TABS_KEY = "muteTabs"
 export type MuteTabs = "on" | "off"
