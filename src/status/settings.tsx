@@ -44,7 +44,7 @@ import {
   type AutoUpdateMode,
 } from "../shared/protocol"
 import { unpackedExtensionId } from "../agent-relay/protocol"
-import { CursorColors, CursorName } from "./cursor-options"
+import { CursorColors, CursorName, CursorPreview } from "./cursor-options"
 import { cliUpdateText, describeStatus } from "./describe"
 import { RelayForm } from "./relay-form"
 import { applyColorScheme, Brand, CopyBox, createRelay, createStored, Note, Rich } from "./ui"
@@ -234,6 +234,7 @@ function Settings() {
           <Row label="Cursor color" description="For the cursor and the glow around the page.">
             <CursorColors />
           </Row>
+          <CursorPreview />
         </Show>
       </Section>
 

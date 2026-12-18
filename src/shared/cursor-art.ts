@@ -1,5 +1,5 @@
 // How the virtual cursor looks: its arrow, name badge and ripple in a chosen color. The page layer
-// (src/content/virtual-cursor.ts) and the popup's preview (src/status/cursor-options.tsx) both draw with this, so the
+// (src/content/virtual-cursor.ts) and the popup's and Settings' preview (src/status/cursor-options.tsx) both draw with this, so the
 // preview is always what shows on a page.
 import type { CURSOR_COLORS } from "./protocol"
 

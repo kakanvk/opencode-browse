@@ -1,6 +1,6 @@
 // The virtual cursor's name and color, shown while it's on: the same two controls in the toolbar popup and in Settings,
-// and the popup's live preview of them.
-import { createEffect, createResource, For, Show } from "solid-js"
+// and a live preview of them under the two.
+import { createResource, For, onCleanup, onMount, Show } from "solid-js"
 import { TextInput } from "@opencode/ui/text-input"
 import { BADGE_GAP, BADGE_STYLE, RIPPLE_SIZE, SIZE, TIP, arrowFilter, arrowSvg, badgePaint, ripplePaint, tint } from "../shared/cursor-art"
 import {
@@ -72,10 +72,14 @@ export function CursorPreview() {
   const shades = () => CURSOR_COLORS[color()]
   let stage!: HTMLDivElement
   let mover!: HTMLDivElement
-  // How far right the cursor can go with this name still in view.
-  createEffect(() => {
-    label()
-    stage.style.setProperty("--travel", `${Math.max(0, stage.clientWidth - mover.offsetWidth - 40)}px`)
+  // How far right the cursor can go with its name still in view; the name and the settings page's width both change it.
+  onMount(() => {
+    const sizes = new ResizeObserver(() =>
+      stage.style.setProperty("--travel", `${Math.max(0, stage.clientWidth - mover.offsetWidth - 40)}px`),
+    )
+    sizes.observe(stage)
+    sizes.observe(mover)
+    onCleanup(() => sizes.disconnect())
   })
   return (
     <div

@@ -307,3 +307,10 @@
     padding: 20px 12px 48px;
   }
 }
+
+/* The cursor's preview closes the card under its color row. */
+.settings-list .cursor-preview {
+  --drop: 94px;
+  height: 160px;
+  margin-block: 20px;
+}
