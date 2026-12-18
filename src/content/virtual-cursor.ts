@@ -16,7 +16,9 @@ export type CursorMessage =
 const IDLE_MS = 4000
 /** A jump farther than this after a pause glides there, so a move without a path (human-like input off) can be seen. */
 const GLIDE_PX = 40
-const ACCENT = "#d97757"
+/** A loud orange-red that stands out on light and dark pages alike, and a deep shade of it for the side face. */
+const ACCENT = "#ff5a1f"
+const ACCENT_DARK = "#b8270a"
 
 let host: HTMLElement | undefined
 let arrow: HTMLElement | undefined
@@ -32,19 +34,43 @@ const imp = (el: HTMLElement, props: Record<string, string>) => {
 
 const SVG_NS = "http://www.w3.org/2000/svg"
 
-/** The arrow, built with DOM calls (no markup): a pointer in the accent colour with a white edge. */
+/** The cursor's size on the page, in CSS pixels, and where its tip sits in it (the point that lands on x, y). */
+const SIZE = 32
+const TIP = { x: (16 / 100) * SIZE, y: (18 / 100) * SIZE }
+
+const svgEl = (name: string, attrs: Record<string, string>) => {
+  const el = document.createElementNS(SVG_NS, name)
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value)
+  return el
+}
+
+/**
+ * The pointer, built with DOM calls (no markup): a rounded, glossy arrowhead pointing up-left, in two shaded faces (a
+ * lit top face and a darker side) split by a ridge from the tip, with a highlight along the top edge. Its gradient ids
+ * live in the closed shadow root, so the page's own ids can't clash with them.
+ */
 function arrowSvg() {
-  const svg = document.createElementNS(SVG_NS, "svg")
-  svg.setAttribute("width", "22")
-  svg.setAttribute("height", "26")
-  svg.setAttribute("viewBox", "0 0 22 26")
-  const path = document.createElementNS(SVG_NS, "path")
-  path.setAttribute("d", "M2 2 L2 21 L7.2 16.4 L10.6 24 L14 22.5 L10.7 15 L18 15 Z")
-  path.setAttribute("fill", ACCENT)
-  path.setAttribute("stroke", "#ffffff")
-  path.setAttribute("stroke-width", "1.6")
-  path.setAttribute("stroke-linejoin", "round")
-  svg.appendChild(path)
+  const svg = svgEl("svg", { width: String(SIZE), height: String(SIZE), viewBox: "0 0 100 100" })
+  const defs = svgEl("defs", {})
+  const gradient = (id: string, stops: [string, string][], x2 = "1", y2 = "1") => {
+    const g = svgEl("linearGradient", { id, x1: "0", y1: "0", x2, y2 })
+    for (const [offset, color] of stops) g.appendChild(svgEl("stop", { offset, "stop-color": color }))
+    defs.appendChild(g)
+  }
+  gradient("browse-cursor-top", [["0", "#ff9a5a"], ["0.55", ACCENT], ["1", "#ff3d1f"]])
+  gradient("browse-cursor-side", [["0", "#e8410f"], ["1", ACCENT_DARK]], "0.4", "1")
+  svg.appendChild(defs)
+  // The outline, round-joined so every corner is soft like a pebble: the body under both faces.
+  const outline = "16,18 86,47 58,57 43,84"
+  svg.appendChild(
+    svgEl("polygon", { points: outline, fill: ACCENT_DARK, stroke: ACCENT_DARK, "stroke-width": "12", "stroke-linejoin": "round" }),
+  )
+  // The side face (tip, ridge end, bottom point) and the lit top face (tip, right point, ridge end).
+  svg.appendChild(svgEl("polygon", { points: "16,18 58,57 43,84", fill: "url(#browse-cursor-side)", stroke: "url(#browse-cursor-side)", "stroke-width": "6", "stroke-linejoin": "round" }))
+  svg.appendChild(svgEl("polygon", { points: "16,18 86,47 58,57", fill: "url(#browse-cursor-top)", stroke: "url(#browse-cursor-top)", "stroke-width": "6", "stroke-linejoin": "round" }))
+  // The gloss: a thin light line along the top edge, and a glint at the right point.
+  svg.appendChild(svgEl("path", { d: "M 20 16.5 L 80 42", stroke: "#ffffff", "stroke-opacity": "0.75", "stroke-width": "2.4", "stroke-linecap": "round", fill: "none" }))
+  svg.appendChild(svgEl("circle", { cx: "84", cy: "46.5", r: "1.6", fill: "#ffffff", "fill-opacity": "0.9" }))
   return svg
 }
 
@@ -80,11 +106,11 @@ function create() {
     position: "absolute",
     left: "0",
     top: "0",
-    width: "22px",
-    height: "26px",
+    width: `${SIZE}px`,
+    height: `${SIZE}px`,
     "pointer-events": "none",
-    "transform-origin": "2px 2px",
-    filter: "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45))",
+    "transform-origin": `${TIP.x}px ${TIP.y}px`,
+    filter: "drop-shadow(0 2px 3px rgba(0, 0, 0, 0.35)) drop-shadow(0 0 6px rgba(255, 90, 31, 0.45))",
     transition: "transform 90ms linear, opacity 300ms ease",
     opacity: "0",
     "will-change": "transform",
@@ -111,7 +137,7 @@ function place(x: number, y: number, glide: boolean) {
   if (!pointer) return
   imp(pointer, {
     transition: fresh ? "opacity 300ms ease" : glide ? "transform 380ms cubic-bezier(0.23, 1, 0.32, 1), opacity 300ms ease" : "transform 90ms linear, opacity 300ms ease",
-    transform: `translate(${x - 2}px, ${y - 2}px) scale(${pressed ? 0.85 : 1})`,
+    transform: `translate(${x - TIP.x}px, ${y - TIP.y}px) scale(${pressed ? 0.85 : 1})`,
     opacity: "1",
   })
 }
@@ -127,7 +153,7 @@ function ripple(x: number, y: number) {
     height: "28px",
     "border-radius": "50%",
     border: `2px solid ${ACCENT}`,
-    background: "rgba(217, 119, 87, 0.18)",
+    background: "rgba(255, 90, 31, 0.18)",
     "pointer-events": "none",
     "box-sizing": "border-box",
   })
