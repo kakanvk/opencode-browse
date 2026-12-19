@@ -1,5 +1,5 @@
 // The virtual cursor: an arrow drawn where an agent's mouse events land, with the agent's name in a badge beside it and
-// a ripple on each press, so the user can follow what an agent does in a tab; and a soft inner shadow around the page
+// a ripple on each press and moving dots in the badge while the agent types, so the user can follow what an agent does in a tab; and a soft inner shadow around the page
 // while an agent is working in it. The background sends it every agent mouse event while the setting is on
 // (src/background/virtual-cursor.ts) and hides it around screenshots; the page status (running, waiting) comes from
 // page-status.ts.
@@ -12,11 +12,12 @@
 // doesn't jump to each one. It chases the latest point on every animation frame, closing a fixed share of the gap per
 // millisecond (exponential smoothing), which turns bursty input into an even glide whatever the event rate.
 
-import { BADGE_GAP, BADGE_STYLE, RIPPLE_SIZE, SIZE, TIP, arrowFilter, arrowSvg, badgePaint, ripplePaint, tint, type CursorShades } from "../shared/cursor-art"
+import { BADGE_GAP, BADGE_STYLE, DOT_STYLE, RIPPLE_SIZE, SIZE, TIP, arrowFilter, arrowSvg, badgePaint, ripplePaint, tint, type CursorShades } from "../shared/cursor-art"
 import { CURSOR_COLORS, CURSOR_COLOR_KEY, CURSOR_LABEL_KEY, VIRTUAL_CURSOR_KEY, cursorColor, cursorLabel, virtualCursor } from "../shared/protocol"
 
 export type CursorMessage =
   | { action: "cursor.event"; kind: "move" | "down" | "up" | "wheel"; x: number; y: number }
+  | { action: "cursor.typing" }
   | { action: "cursor.hide" }
   | { action: "cursor.show" }
   | { action: "cursor.clear" }
@@ -30,6 +31,8 @@ const FOLLOW_MS = 28
 const GLIDE_MS = 90
 /** The inner shadow stays this long after the agent's last action, so it doesn't flicker between tool calls. */
 const PRESENCE_LINGER_MS = 1500
+/** The typing dots stay this long after the last key, so paced keys read as one stretch of typing. */
+const TYPING_LINGER_MS = 900
 
 /** The chosen color's shades: the arrow, the badge, the ripple and the inner shadow all take theirs from it. */
 let color: CursorShades = CURSOR_COLORS[cursorColor(undefined)]
@@ -38,7 +41,7 @@ const imp = (el: HTMLElement | SVGElement, props: Record<string, string>) => {
   for (const [key, value] of Object.entries(props)) el.style.setProperty(key, value, "important")
 }
 
-type Parts = { host: HTMLElement; shade: HTMLElement; ripples: HTMLElement; mover: HTMLElement; arrow: HTMLElement; badge: HTMLElement }
+type Parts = { host: HTMLElement; shade: HTMLElement; ripples: HTMLElement; mover: HTMLElement; arrow: HTMLElement; badge: HTMLElement; name: HTMLElement; dots: HTMLElement }
 
 let parts: Parts | undefined
 /** Read once per name, not per frame: reading a size makes the page lay out. */
@@ -61,6 +64,8 @@ let running = false
 let lastActive = 0
 let shadeTimer: ReturnType<typeof setTimeout> | undefined
 let recording = false
+/** Set while the typing dots show; runs out after the last key. */
+let typing: ReturnType<typeof setTimeout> | undefined
 
 void chrome.storage.local.get([VIRTUAL_CURSOR_KEY, CURSOR_LABEL_KEY, CURSOR_COLOR_KEY]).then((stored) => {
   enabled = virtualCursor(stored[VIRTUAL_CURSOR_KEY]) === "on"
@@ -100,7 +105,7 @@ function create(): Parts | undefined {
     overflow: "hidden",
     "z-index": "2147483647",
     "pointer-events": "none",
-    visibility: hidden ? "hidden" : "visible",
+    visibility: hidden || recording ? "hidden" : "visible",
     opacity: "1",
     transform: "none",
     filter: "none",
@@ -145,9 +150,10 @@ function create(): Parts | undefined {
     position: "absolute",
     left: "0",
     ...BADGE_STYLE,
-    display: label ? "block" : "none",
   })
-  badge.textContent = label
+  const name = document.createElement("span")
+  const dots = document.createElement("span")
+  badge.append(name, dots)
   mover.append(arrow, badge)
   shadow.append(shade, ripples, mover)
   root.appendChild(host)
@@ -158,9 +164,9 @@ function create(): Parts | undefined {
   } catch {
     // An older browser, or a document that refuses it: the fixed layer with the highest z-index still covers the page.
   }
-  parts = { host, shade, ripples, mover, arrow, badge }
+  parts = { host, shade, ripples, mover, arrow, badge, name, dots }
   paint()
-  badgeWidth = badge.offsetWidth
+  fillBadge()
   return parts
 }
 
@@ -191,11 +197,78 @@ function paint() {
 
 function setLabel(next: string) {
   label = next
-  if (!parts) return
-  parts.badge.textContent = next
-  imp(parts.badge, { display: next ? "block" : "none" })
-  badgeWidth = parts.badge.offsetWidth
+  fillBadge()
   draw()
+}
+
+/** The badge's content: the name, if any, and the dots while the agent types. With neither there is no badge. */
+function fillBadge() {
+  if (!parts) return
+  parts.name.textContent = label
+  if (typing === undefined) parts.dots.replaceChildren()
+  else if (!parts.dots.childElementCount) parts.dots.append(...typingDots())
+  imp(parts.badge, { display: label || typing !== undefined ? "block" : "none" })
+  badgeWidth = parts.badge.offsetWidth
+}
+
+function typingDots() {
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches
+  return [0, 1, 2].map((index) => {
+    const dot = document.createElement("span")
+    imp(dot, DOT_STYLE)
+    if (!still)
+      dot.animate(
+        [
+          { transform: "translateY(1.5px)", opacity: 0.55 },
+          { transform: "translateY(-2px)", opacity: 1 },
+          { transform: "translateY(1.5px)", opacity: 0.55 },
+        ],
+        { duration: 800, delay: index * 130, iterations: Infinity, easing: "ease-in-out", fill: "backwards" },
+      )
+    return dot
+  })
+}
+
+function stopTyping() {
+  if (typing !== undefined) clearTimeout(typing)
+  typing = undefined
+  fillBadge()
+  draw()
+}
+
+/**
+ * The agent pressed a key or inserted text. The dots go in the badge beside the cursor, which is usually on the field
+ * it just clicked; with no cursor showing (it focused the field without the mouse), the cursor appears at the field.
+ */
+function type() {
+  if (!ensure()) return
+  const started = typing === undefined
+  if (typing !== undefined) clearTimeout(typing)
+  typing = setTimeout(stopTyping, TYPING_LINGER_MS)
+  if (started) fillBadge()
+  if (!pos || !visible) {
+    const at = focusPoint() ?? pos
+    if (at) appear(at)
+  } else if (started) draw()
+}
+
+/** Near the start of the focused field, inside the window; nothing when no field has the focus or it's out of view. */
+function focusPoint() {
+  const field = document.activeElement
+  if (!field || field === document.body || field === document.documentElement) return undefined
+  const box = field.getBoundingClientRect()
+  if (!box.width || !box.height || box.bottom < 0 || box.right < 0 || box.top > innerHeight || box.left > innerWidth) return undefined
+  return { x: Math.max(8, box.left + Math.min(24, box.width / 2)), y: Math.min(innerHeight - 8, Math.max(8, box.top + Math.min(24, box.height / 2))) }
+}
+
+/** Shows the cursor right at a point, no glide in from elsewhere. */
+function appear(at: { x: number; y: number }) {
+  if (frame !== undefined) cancelAnimationFrame(frame)
+  frame = lastFrame = undefined
+  pos = { ...at }
+  target = { ...at }
+  draw()
+  showCursor(true)
 }
 
 function draw() {
@@ -284,16 +357,22 @@ function updateShade() {
   }
 }
 
+/** Screenshots and recordings show only the page: nothing drawn here, at once and without a fade. */
+function updateHidden() {
+  if (parts) imp(parts.host, { visibility: hidden || recording ? "hidden" : "visible" })
+}
+
 function setHidden(next: boolean) {
   hidden = next
-  if (parts) imp(parts.host, { visibility: next ? "hidden" : "visible" })
+  updateHidden()
 }
 
 function clear() {
   if (idle) clearTimeout(idle)
   if (shadeTimer) clearTimeout(shadeTimer)
   if (frame !== undefined) cancelAnimationFrame(frame)
-  idle = shadeTimer = frame = undefined
+  if (typing !== undefined) clearTimeout(typing)
+  idle = shadeTimer = frame = typing = undefined
   parts?.host.remove()
   parts = undefined
   pos = target = lastFrame = undefined
@@ -309,12 +388,13 @@ function release() {
 
 /**
  * The page status from page-status.ts: an agent running in the tab shows the inner shadow; waiting for the user (the
- * handoff card has its own blue edge) or a recorded tab doesn't.
+ * handoff card has its own blue edge) doesn't, and a recorded tab shows neither it nor the cursor.
  */
 export function presence(state: "attached" | "running" | "waiting" | undefined, isRecording = false) {
   const wasRunning = running
   running = state === "running"
   recording = isRecording
+  updateHidden()
   if (wasRunning && !running) lastActive = Date.now()
   if (state === "waiting") lastActive = 0
   updateShade()
@@ -328,20 +408,22 @@ export function handle(message: CursorMessage) {
       return setHidden(false)
     case "cursor.clear":
       return release()
+    case "cursor.typing":
+      if (recording) return
+      type()
+      lastActive = Date.now()
+      updateShade()
+      return fadeLater()
     case "cursor.event": {
+      if (recording) return
       const { kind, x, y } = message
       if (!Number.isFinite(x) || !Number.isFinite(y)) return
       const shown = ensure()
       if (!shown) return
       const now = Date.now()
       if (!pos || !visible) {
-        // Appearing (first event, or after fading out): start right at the point, no glide in from elsewhere.
-        if (frame !== undefined) cancelAnimationFrame(frame)
-        frame = lastFrame = undefined
-        pos = { x, y }
-        target = { x, y }
-        draw()
-        showCursor(true)
+        // The first event, or after fading out.
+        appear({ x, y })
       } else {
         const far = Math.hypot(x - (target?.x ?? x), y - (target?.y ?? y)) > GLIDE_PX
         follow = far && now - lastEvent > 120 ? GLIDE_MS : FOLLOW_MS

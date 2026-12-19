@@ -5,11 +5,15 @@ import { DebuggerHub } from "./debugger-hub"
 import { PageScripts } from "./page-scripts"
 
 // The virtual cursor (off by default): with it on, the page-status script draws a cursor where an agent's mouse events
-// land, and a glow around the page while the agent works in it, so the user can follow what the agent does. Every agent mouse event already passes through this worker as a
-// CDP `Input.dispatchMouseEvent` (agent-relay/debugger.ts), in the top frame's CSS pixels, so the cursor needs nothing
-// from the relay. Screenshots hide it first, so the model never sees a cursor or a glow that isn't the page's.
+// land, moving dots while it types, and a glow around the page while the agent works in it, so the user can follow what
+// the agent does. Every agent mouse and key event already passes through this worker as a CDP `Input.*` command
+// (agent-relay/debugger.ts), the mouse in the top frame's CSS pixels, so the cursor needs nothing from the relay. The
+// page script hears only that the agent types, never what. Screenshots hide it all first, so the model never sees a
+// cursor or a glow that isn't the page's, and a recorded tab doesn't draw it.
 
 const MOUSE = "Input.dispatchMouseEvent"
+const KEY = "Input.dispatchKeyEvent"
+const INSERT_TEXT = "Input.insertText"
 const SCREENSHOT = "Page.captureScreenshot"
 /** How long a screenshot waits for the page to hide the cursor before it goes ahead anyway. */
 const HIDE_TIMEOUT_MS = 250
@@ -25,6 +29,8 @@ const KINDS: Record<string, CursorEvent> = {
 let enabled = false
 /** Tabs whose page was sent a cursor event, so turning the setting off clears them. */
 const drawn = new Set<number>()
+/** Tabs being recorded: a recording shows only the page. */
+const recorded = new Set<number>()
 
 void chrome.storage.local.get(VIRTUAL_CURSOR_KEY).then((stored) => {
   enabled = virtualCursor(stored[VIRTUAL_CURSOR_KEY]) === "on"
@@ -34,7 +40,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
   enabled = virtualCursor(changes[VIRTUAL_CURSOR_KEY]?.newValue) === "on"
   if (!enabled) clearAll()
 })
-chrome.tabs.onRemoved.addListener((tabId) => drawn.delete(tabId))
+chrome.tabs.onRemoved.addListener((tabId) => {
+  drawn.delete(tabId)
+  recorded.delete(tabId)
+})
+
+/** The relay's page status says whether the tab is recorded (the page script hides what it already drew). */
+export function setRecording(tabId: number, on: boolean) {
+  if (on) recorded.add(tabId)
+  else recorded.delete(tabId)
+}
 
 /** Whether the virtual cursor setting is on (for tests and diagnostics). */
 export const isEnabled = () => enabled
@@ -44,19 +59,25 @@ function number(value: unknown) {
 }
 
 /**
- * Called for every CDP command the relay sends to a tab, before it goes to Chrome. Mouse events are passed to the page
+ * Called for every CDP command the relay sends to a tab, before it goes to Chrome. Mouse events and typing are passed to the page
  * without waiting; with the setting on, a screenshot returns a promise that settles once the page hid the cursor and the
  * glow (or after a short timeout). Every other command returns nothing, so it goes to Chrome without waiting a tick.
  */
 export function beforeCommand(tabId: number, method: string, params: Record<string, unknown> | undefined): Promise<unknown> | undefined {
   if (method === MOUSE) {
-    if (!enabled) return
+    if (!enabled || recorded.has(tabId)) return
     const kind = KINDS[String(params?.type)]
     const x = number(params?.x)
     const y = number(params?.y)
     if (!kind || x === undefined || y === undefined) return
     drawn.add(tabId)
     void PageScripts.send(tabId, { action: "cursor.event", kind, x, y }).catch(() => undefined)
+    return
+  }
+  if (method === INSERT_TEXT || (method === KEY && params?.type !== "keyUp")) {
+    if (!enabled || recorded.has(tabId)) return
+    drawn.add(tabId)
+    void PageScripts.send(tabId, { action: "cursor.typing" }).catch(() => undefined)
     return
   }
   // Not only tabs with a cursor: the glow shows in any tab an agent works in.
@@ -76,6 +97,7 @@ export function afterCommand(tabId: number, method: string) {
 /** Agents no longer drive the tab (the user took it back, or it closed): its cursor and glow go. */
 export function release(tabId: number) {
   drawn.delete(tabId)
+  recorded.delete(tabId)
   if (enabled) void chrome.tabs.sendMessage(tabId, { action: "cursor.clear" }).catch(() => undefined)
 }
 

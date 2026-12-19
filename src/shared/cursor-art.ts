@@ -73,6 +73,17 @@ export const BADGE_STYLE = {
   "white-space": "nowrap",
 }
 
+/** The typing dots after the name: in the badge's own white, so they go with every color. */
+export const DOT_STYLE = {
+  display: "inline-block",
+  width: "4px",
+  height: "4px",
+  "margin-left": "3px",
+  "border-radius": "50%",
+  background: "#ffffff",
+  "vertical-align": "middle",
+}
+
 export const badgePaint = (color: CursorShades) => ({
   background: `linear-gradient(180deg, color-mix(in srgb, ${color.accent} 60%, ${color.light}), ${color.accent})`,
   "box-shadow": `0 0 0 1.5px #ffffff, 0 2px 6px rgba(0, 0, 0, 0.35), 0 0 12px ${tint(color, 0.7)}`,

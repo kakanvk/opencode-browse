@@ -46,6 +46,39 @@ describe("VirtualCursor", () => {
     ])
   })
 
+  test("typing reaches the page as one signal per key press, without what was typed", async () => {
+    await stub.chrome.storage.local.set({ virtualCursor: "on" })
+    await settle()
+    expect(VirtualCursor.beforeCommand(tab, "Input.dispatchKeyEvent", { type: "keyDown", key: "s", text: "s" })).toBeUndefined()
+    expect(VirtualCursor.beforeCommand(tab, "Input.dispatchKeyEvent", { type: "keyUp", key: "s" })).toBeUndefined()
+    expect(VirtualCursor.beforeCommand(tab, "Input.insertText", { text: "secret" })).toBeUndefined()
+    await settle()
+    expect(messages).toEqual([
+      { tabId: tab, message: { action: "cursor.typing" } },
+      { tabId: tab, message: { action: "cursor.typing" } },
+    ])
+  })
+
+  test("off: typing adds nothing to the page", async () => {
+    VirtualCursor.beforeCommand(tab, "Input.insertText", { text: "hello" })
+    await settle()
+    expect(messages).toEqual([])
+  })
+
+  test("a recorded tab draws nothing until the recording ends", async () => {
+    await stub.chrome.storage.local.set({ virtualCursor: "on" })
+    await settle()
+    VirtualCursor.setRecording(tab, true)
+    mouse("mousePressed")
+    VirtualCursor.beforeCommand(tab, "Input.insertText", { text: "hello" })
+    await settle()
+    expect(messages).toEqual([])
+    VirtualCursor.setRecording(tab, false)
+    mouse("mouseMoved")
+    await settle()
+    expect(messages).toHaveLength(1)
+  })
+
   test("a screenshot hides the cursor first and shows it again after; other commands never wait", async () => {
     await stub.chrome.storage.local.set({ virtualCursor: "on" })
     await settle()
