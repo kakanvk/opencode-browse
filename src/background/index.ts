@@ -1,5 +1,5 @@
 // Service worker: keeps the link to the local browse relay (agent-relay.ts), which drives tabs for agents. The
-// toolbar button lets agents use the current tab, or stops them (before setup, it opens the onboarding page). The
+// toolbar button's popup lets agents use the current tab, or stops them (before setup, it points to the onboarding page). The
 // onboarding page (onboarding.html) walks through setup; the settings page (settings.html, the options page) shows the
 // connection.
 import { AGENT_DIAGNOSTICS, STATUS_PORT, type FromStatusPage, type ToStatusPage } from "../shared/protocol"
@@ -17,7 +17,7 @@ const agents = createAgentRelay({
 })
 
 /**
- * Lends a tab to agents, or takes it back: the toolbar popup's switch and the keyboard shortcut. Before setup (or while
+ * Lends a tab to agents, or takes it back: the toolbar popup's switch (turned on) and the keyboard shortcut. Before setup (or while
  * the relay refuses this browser, or speaks another version) it can't reach an agent: show the onboarding page, which
  * says what to do, instead of queueing it silently.
  */
@@ -60,6 +60,8 @@ chrome.runtime.onConnect.addListener((port) => {
     if (message.type === "agents.reconnect") agents.reconnect()
     if (message.type === "tabs.cleanup") void TabCleanup.cleanup({ minutes: 0 })
     if (message.type === "tab.toggle" && typeof message.tabId === "number") toggleTab(message.tabId)
+    if (message.type === "tab.release" && typeof message.tabId === "number") void agents.releaseTab(message.tabId)
+    if (message.type === "handoff.continue" && typeof message.tabId === "number") agents.continueHandoff(message.tabId)
     if (message.type === "onboarding.open") void openOnboarding()
     if (message.type === "autoUpdate.set") agents.setAutoUpdate(message.mode)
     if (message.type === "pairing.link")

@@ -1,6 +1,6 @@
 export * as ToolbarNotice from "./toolbar-notice"
 
-// A toolbar click that can't attach says why with the system notification handoffs use. The page can't carry the
+// A lend (the popup's switch or the keyboard shortcut, a "click" here) that can't attach says why with the system notification handoffs use. The page can't carry the
 // message: the pages this happens on (the Web Store, chrome://, file pages without file access) refuse the page script
 // a card would need. A click while the relay is connected always goes through, because the relay may still hold the
 // tab as an agent's after Chrome dropped its debugger (a navigation to chrome://, say) and the button must stay a kill
@@ -14,7 +14,7 @@ const clicked = new Map<number, ReturnType<typeof setTimeout>>()
 
 type Blocked = "file" | "page"
 const MESSAGES: Record<Blocked, string> = {
-  file: "browse can't use this file. Turn on “Allow access to file URLs” for browse on its details page in chrome://extensions, then click the toolbar button again.",
+  file: "browse can't use this file. Turn on “Allow access to file URLs” for browse on its details page in chrome://extensions, then turn on “Let agents use this tab” in the browse popup again.",
   page: "browse can't use this page. Browsers don't let extensions control their own pages or the extension store.",
 }
 
@@ -73,7 +73,7 @@ export async function failed(tabId: number, error: unknown) {
   if (blocked) return show(tabId, MESSAGES[blocked])
   const text = error instanceof Error ? error.message : String(error)
   if (/another debugger/i.test(text))
-    return show(tabId, "browse couldn't use this tab: another debugger (DevTools or another extension) is attached to it. Close that, then click the toolbar button again.")
+    return show(tabId, "browse couldn't use this tab: another debugger (DevTools or another extension) is attached to it. Close that, then turn on “Let agents use this tab” in the browse popup again.")
   const reason = text.replace(/^Could not attach to this tab:\s*/i, "").trim()
   await show(tabId, `browse couldn't use this tab: ${/[.!?]$/.test(reason) ? reason : `${reason}.`}`)
 }

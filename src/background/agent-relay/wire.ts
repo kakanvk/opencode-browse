@@ -84,6 +84,7 @@ export const INTERRUPTED_COMMAND =
 /** Followed by the tab's current url; the relay reads it from there (NAVIGATE_DETACHED in relay.rs). */
 export const NAVIGATE_DETACHED = "Navigation detached the debugger; the tab is at "
 export const ATTACHED_TITLE = "browse · Agents can use this tab. Open the popup to stop."
+export const RUNNING_TITLE = "browse · An agent is working in this tab. Open the popup to stop it."
 
 /** The browser's own name for the relay to name it by: Chrome, Edge, Brave, Opera or Chromium. */
 export function browserBrand(): string {

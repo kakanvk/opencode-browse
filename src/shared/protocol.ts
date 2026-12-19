@@ -26,6 +26,8 @@ export type AgentRelayState = {
   pairing: PairingSource
   /** Tabs agents use, with their page status when an agent is working or waiting for the user. */
   tabs: { tabId: number; status?: PageStatus }[]
+  /** Tabs where an agent waits for the user, also one whose debugger is off meanwhile (a passkey prompt), so not in `tabs`. */
+  waiting: number[]
   /** A newer browse on the clone's remote branch, as the relay's update check found it, and the command to update. */
   update?: AgentRelayUpdate
   /** Settings the connected relay's environment variables fix (OPENCODE_BROWSER_AGENT_WINDOW, …). */
@@ -303,8 +305,12 @@ export type FromStatusPage =
   | { type: "relay.connect"; address: string; code: string }
   | { type: "agents.reconnect" }
   | { type: "tabs.cleanup" }
-  /** The toolbar popup's switch: lend this tab to agents, or take it back (what a click on the button did before). */
+  /** The toolbar popup's switch turned on: lend this tab to agents. */
   | { type: "tab.toggle"; tabId: number }
+  /** The popup's Continue: the user did what the agent waits for on this tab. */
+  | { type: "handoff.continue"; tabId: number }
+  /** The popup's Stop agent, and its switch turned off: stops what runs in the tab and gives it back to the user, open. */
+  | { type: "tab.release"; tabId: number }
   /** The toolbar popup's link to the setup guide, for a browser that can't reach an agent yet. */
   | { type: "onboarding.open" }
   /** A one-time code from install's link (welcome.html#code=…), and the relay port when it isn't 19988. */

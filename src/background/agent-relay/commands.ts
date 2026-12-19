@@ -16,8 +16,10 @@ import { PageScripts } from "../page-scripts"
 import { TabCleanup } from "../tab-cleanup"
 import { ToolbarNotice } from "../toolbar-notice"
 import { UserSettings } from "../user-settings"
+import { VirtualCursor } from "../virtual-cursor"
 import {
   ATTACHED_TITLE,
+  RUNNING_TITLE,
   MAX_MESSAGE,
   number,
   relayAutoUpdate,
@@ -330,12 +332,14 @@ export function createRelayCommands(
         const tabId = number(params, "tabId")
         const value = typeof params?.text === "string" ? params.text : ""
         if (!value) ctx.badges.delete(tabId)
-        // "ON" keeps our title, which says the toolbar button stops agents.
+        // "ON" and "RUN" keep our titles: the relay's say what a click did before the button opened a popup.
         if (value)
           ctx.badges.set(tabId, {
             text: value,
             ...(value === "ON"
               ? { title: ATTACHED_TITLE }
+              : value === "RUN"
+              ? { title: RUNNING_TITLE }
               : typeof params?.title === "string"
                 ? { title: params.title }
                 : {}),
@@ -349,6 +353,7 @@ export function createRelayCommands(
         if (!page) throw new Error("Invalid page status")
         const wasWaiting = ctx.pageStatuses.get(tabId)?.state === "waiting"
         ctx.pageStatuses.set(tabId, page)
+        VirtualCursor.setRecording(tabId, page.recording === true)
         // An execute starting or ending counts as use, so idle time runs from the end of the last one.
         TabCleanup.touch(tabId)
         ctx.notify()
@@ -362,6 +367,7 @@ export function createRelayCommands(
         const tabId = number(params, "tabId")
         const wasWaiting = ctx.pageStatuses.get(tabId)?.state === "waiting"
         ctx.pageStatuses.delete(tabId)
+        VirtualCursor.setRecording(tabId, false)
         if (wasWaiting) void AgentGroups.settleTab(tabId)
         ctx.notify()
         await deliverPageStatus(tabId)

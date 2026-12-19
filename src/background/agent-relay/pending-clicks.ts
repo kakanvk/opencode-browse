@@ -21,8 +21,8 @@ export const isUnusableRelay = (state: AgentRelayStatus) =>
 const queuedBadge = (lending: boolean): AgentBadge => ({
   text: "…",
   title: lending
-    ? "browse is waiting for the relay, which starts when an agent next uses browse. Click again to cancel."
-    : "browse will take this tab back when the relay connects, which happens when an agent next uses browse. Click again to cancel.",
+    ? "browse is waiting for the relay, which starts when an agent next uses browse. Press Alt+Shift+B to cancel."
+    : "browse will take this tab back when the relay connects, which happens when an agent next uses browse. Press Alt+Shift+B to cancel.",
 })
 
 export function createPendingClicks(ctx: RelayContext) {

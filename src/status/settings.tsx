@@ -221,7 +221,7 @@ function Settings() {
         </Row>
         <Row
           label="Show virtual cursor"
-          description="Draws a cursor where agents move and click, so you can follow along. Sites can see it on the page; screenshots for the agent leave it out."
+          description="Draws a cursor where agents move, click and type, and a glow around the page while they work. Sites can see it on the page; screenshots and recordings leave it out."
         >
           <Switch hideLabel checked={cursor() === "on"} onChange={(on) => setCursor(on ? "on" : "off")}>
             Show virtual cursor
@@ -350,8 +350,8 @@ function Settings() {
       </section>
 
       <footer class="settings-foot">
-        Agents open their own tabs. To share one of yours, click the browse button on it. The debugging bar's button
-        (Cancel or OK) disconnects browse from every tab; click the browse button on a tab to lend it again.
+        Agents open their own tabs. To share one of yours, click the browse button and turn on “Let agents use this tab”, or
+        press Alt+Shift+B. The debugging bar's button (Cancel or OK) disconnects browse from every tab; lend a tab again the same way.
       </footer>
       <Toast.Region />
     </main>

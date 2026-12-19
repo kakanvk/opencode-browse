@@ -1,7 +1,7 @@
 // The toolbar popup (popup.html, the button's `default_popup`): the connection on one line, then a switch to lend the
-// current tab to agents or take it back (what a click on the button did before; the keyboard shortcut still does it in
-// one step), and a switch for the virtual cursor. Before setup it points to the setup guide instead.
-import { createEffect, createSignal, Show } from "solid-js"
+// current tab to agents or take it back (the keyboard shortcut does it in one step), with Continue while an agent waits
+// for the user there and Stop agent while one works, and a switch for the virtual cursor. Before setup it points to the setup guide instead.
+import { createEffect, createSignal, onCleanup, Show } from "solid-js"
 import { render } from "solid-js/web"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
@@ -10,6 +10,9 @@ import { VIRTUAL_CURSOR_KEY, virtualCursor, type AgentRelayState } from "../shar
 import { CursorColors, CursorName, CursorPreview } from "./cursor-options"
 import { applyColorScheme, Brand, createRelay, createStored } from "./ui"
 import "./popup.css"
+
+/** How long Stop agent waits for the relay to let the tab go before it can be clicked again. */
+const STOP_TIMEOUT_MS = 8_000
 
 /** Pages browse can't attach to (the browser's own pages, other extensions, the Web Store). */
 const usablePage = (url: string | undefined) =>
@@ -29,7 +32,20 @@ function Popup() {
     const id = tab()?.id
     return id === undefined ? undefined : state()?.tabs.find((item) => item.tabId === id)
   }
-  const lent = () => entry() !== undefined
+  const waiting = () => {
+    const id = tab()?.id
+    return id !== undefined && state()?.waiting.includes(id) === true
+  }
+  const running = () => entry()?.status?.state === "running"
+  const lent = () => entry() !== undefined || waiting()
+  /** Stop agent was clicked: waiting for the relay to let the tab go, or done. */
+  const [stop, setStop] = createSignal<"stopping" | "stopped">()
+  let stopTimer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => clearTimeout(stopTimer))
+  createEffect(() => {
+    if (stop() === "stopping" && !lent()) setStop("stopped")
+    if (stop() === "stopped" && lent()) setStop(undefined)
+  })
   // A new state from the relay settles the switch.
   createEffect(() => {
     state()
@@ -44,7 +60,20 @@ function Popup() {
     const id = tab()?.id
     if (id === undefined) return
     setPending(on)
-    relay.send({ type: "tab.toggle", tabId: id })
+    setStop(undefined)
+    relay.send({ type: on ? "tab.toggle" : "tab.release", tabId: id })
+  }
+  const stopAgent = () => {
+    const id = tab()?.id
+    if (id === undefined) return
+    setStop("stopping")
+    clearTimeout(stopTimer)
+    stopTimer = setTimeout(() => stop() === "stopping" && setStop(undefined), STOP_TIMEOUT_MS)
+    relay.send({ type: "tab.release", tabId: id })
+  }
+  const continueHandoff = () => {
+    const id = tab()?.id
+    if (id !== undefined) relay.send({ type: "handoff.continue", tabId: id })
   }
   const openSettings = () => void chrome.runtime.openOptionsPage().then(() => window.close())
   const openSetup = () => {
@@ -79,21 +108,41 @@ function Popup() {
           <div class="popup-row">
             <div class="popup-row-text">
               <span class="popup-row-label">Let agents use this tab</span>
-              <span class="popup-row-desc">{tabDetail(entry(), usablePage(tab()?.url))}</span>
+              <span class="popup-row-desc">{tabDetail({ lent: lent(), waiting: waiting(), running: running(), usable: usablePage(tab()?.url) })}</span>
             </div>
             <Switch
               hideLabel
-              disabled={tab()?.id === undefined || (!lent() && !usablePage(tab()?.url))}
+              disabled={tab()?.id === undefined || stop() === "stopping" || (!lent() && !usablePage(tab()?.url))}
               checked={pending() ?? lent()}
               onChange={toggle}
             >
               Let agents use this tab
             </Switch>
           </div>
+          <Show when={waiting()}>
+            <div class="popup-row">
+              <span class="popup-row-text popup-row-desc">{entry()?.status?.message ?? "Finish the step on the page, then continue."}</span>
+              <Button variant="contrast" onClick={continueHandoff}>
+                Continue
+              </Button>
+            </div>
+          </Show>
+          <Show when={(running() && !waiting()) || stop()}>
+            <div class="popup-row">
+              <span class="popup-row-text popup-row-desc" aria-live="polite">
+                {stop() === "stopped" ? "Agent stopped. This tab is yours again." : "Stops what the agent is doing and gives you this tab back."}
+              </span>
+              <Show when={stop() !== "stopped"}>
+                <Button variant="neutral" disabled={stop() === "stopping"} onClick={stopAgent}>
+                  {stop() === "stopping" ? "Stopping…" : "Stop agent"}
+                </Button>
+              </Show>
+            </div>
+          </Show>
           <div class="popup-row">
             <div class="popup-row-text">
               <span class="popup-row-label">Show virtual cursor</span>
-              <span class="popup-row-desc">Draws a cursor where agents click and a glow while they work. Sites can see it.</span>
+              <span class="popup-row-desc">Shows where agents click and type, and a glow while they work. Sites can see it.</span>
             </div>
             <Switch hideLabel checked={cursor() === "on"} onChange={(on) => setCursor(on ? "on" : "off")}>
               Show virtual cursor
@@ -116,7 +165,9 @@ function Popup() {
         <CursorPreview />
       </Show>
 
-      <p class="popup-hint">Shortcut: Alt+Shift+B lends this tab or takes it back.</p>
+      <p class="popup-hint">
+        {waiting() ? "Shortcut: Alt+Shift+B continues." : "Shortcut: Alt+Shift+B lends this tab or takes it back."}
+      </p>
     </main>
   )
 }
@@ -141,10 +192,10 @@ function statusText(state: AgentRelayState | undefined) {
   }
 }
 
-function tabDetail(entry: AgentRelayState["tabs"][number] | undefined, usable: boolean) {
-  if (!entry) return usable ? "Lend it to agents; your sign-ins come with it." : "browse can't use this page."
-  if (entry.status?.state === "waiting") return "An agent is waiting for you on this tab."
-  if (entry.status?.state === "running") return "An agent is working on this tab."
+function tabDetail(tab: { lent: boolean; waiting: boolean; running: boolean; usable: boolean }) {
+  if (!tab.lent) return tab.usable ? "Lend it to agents; your sign-ins come with it." : "browse can't use this page."
+  if (tab.waiting) return "An agent is waiting for you. Turn off to take the tab back instead."
+  if (tab.running) return "An agent is working on this tab. Turn off to take it back."
   return "Agents can use this tab. Turn off to take it back."
 }
 
