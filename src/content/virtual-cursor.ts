@@ -188,7 +188,7 @@ function setColor(stored: unknown) {
 function paint() {
   if (!parts) return
   imp(parts.shade, {
-    "box-shadow": `inset 0 0 0 2px ${tint(color, 0.55)}, inset 0 0 28px 4px ${tint(color, 0.35)}, inset 0 0 120px 10px ${tint(color, 0.18)}`,
+    "box-shadow": `inset 0 0 0 3px ${tint(color, 0.8)}, inset 0 0 32px 5px ${tint(color, 0.48)}, inset 0 0 120px 12px ${tint(color, 0.25)}`,
   })
   imp(parts.arrow, { filter: arrowFilter(color) })
   parts.arrow.replaceChildren(arrowSvg(color))

@@ -75,7 +75,7 @@ export function CursorPreview() {
       class="cursor-preview"
       role="img"
       aria-label={`Preview: ${CURSOR_COLORS[color()].label} cursor${label() ? ` named ${label()}` : ""}`}
-      style={{ "box-shadow": `inset 0 0 0 1.5px ${tint(shades(), 0.55)}, inset 0 0 22px 2px ${tint(shades(), 0.35)}` }}
+      style={{ "box-shadow": `inset 0 0 0 2px ${tint(shades(), 0.8)}, inset 0 0 24px 3px ${tint(shades(), 0.48)}` }}
     >
       <div class="cursor-preview-x">
         <div class="cursor-preview-pull">
