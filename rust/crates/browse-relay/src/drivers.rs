@@ -308,7 +308,7 @@ impl Relay {
             if !url_allowed(&options, &top.url) {
                 let _ = tokio::time::timeout(Duration::from_secs(10), raw.navigate("about:blank", None)).await;
             } else if let Some(entry) = self.st().tabs.get_mut(&tab) {
-                entry.url = top.url.clone();
+                entry.set_url(top.url.clone());
             }
         }
         refresh_title(self, tab).await;
@@ -506,6 +506,7 @@ impl Relay {
         let tab = {
             let mut st = self.st();
             let tab = st.alloc_direct_tab_id(&entry.key);
+            let attachment_epoch = st.next_epoch();
             let policy = Arc::new(RelayTabPolicy { relay: self.clone(), tab });
             let guarded: Arc<dyn TabDriver> = GuardedTabDriver::new(raw.clone(), policy);
             st.tabs.insert(
@@ -525,6 +526,8 @@ impl Relay {
                     warnings: Vec::new(),
                     created_at: browse_core::time::now_iso(),
                     crashed: false,
+                    attachment_epoch,
+                    nav_seq: 0,
                     main_frame: Some(main.clone()),
                     last_used: Instant::now(),
                     last_used_at: browse_core::time::now_iso(),
@@ -639,7 +642,7 @@ impl Relay {
                         let mut st = relay.st();
                         let Some(popup) = st.tabs.get_mut(&tab) else { return };
                         if real_url(&current) {
-                            popup.url = current.clone();
+                            popup.set_url(current.clone());
                         }
                         popup.fresh_popup && !popup.closing
                     };
@@ -716,7 +719,9 @@ impl Relay {
         let tabs: HashSet<i64> = self.st().tabs.values().filter(|t| is_entry(t, entry)).map(|t| t.id).collect();
         self.stop_calls_where(&format!("{} was disconnected from browse while this ran, so it was stopped.", entry.name), |call| call.tabs.iter().any(|tab| tabs.contains(tab)));
         if quit {
-            if let Ok(Err(error)) = tokio::time::timeout(Duration::from_secs(5), entry.driver.quit()).await {
+            // BiDi can spend 5s on browser.close, then 2s each on unsubscribe and session.end.
+            let timeout = Duration::from_secs(10);
+            if let Err(error) = tokio::time::timeout(timeout, entry.driver.quit()).await.unwrap_or(Err(DriverError::Timeout(timeout))) {
                 rlog!("driver.quit_failed", browser = entry.id.clone(), error = error.to_string());
                 let _ = tokio::time::timeout(Duration::from_secs(3), entry.driver.shutdown()).await;
             }
@@ -863,13 +868,17 @@ async fn observe(relay: Arc<Relay>, tab: i64, main: String, mut events: broadcas
             }
             PageEvent::Committed { frame, url, .. } if frame.as_str() == main => {
                 match relay.st().tabs.get_mut(&tab) {
-                    Some(entry) => entry.url = url.clone(),
+                    Some(entry) => {
+                        entry.nav_seq += 1;
+                        entry.url = url.clone();
+                    }
                     None => return,
                 }
                 relay.check_committed_url(tab, &url);
             }
             PageEvent::UrlChanged { frame, url } if frame.as_str() == main => {
                 if let Some(entry) = relay.st().tabs.get_mut(&tab) {
+                    entry.nav_seq += 1;
                     entry.url = url;
                 }
             }
@@ -889,7 +898,10 @@ async fn resync(relay: &Arc<Relay>, tab: i64) {
         Ok(Ok(frames)) => {
             let Some(url) = frames.first().map(|f| f.url.clone()) else { return };
             match relay.st().tabs.get_mut(&tab) {
-                Some(entry) => entry.url = url.clone(),
+                Some(entry) => {
+                    entry.nav_seq += 1;
+                    entry.url = url.clone();
+                }
                 None => return,
             }
             relay.check_committed_url(tab, &url);
@@ -921,21 +933,26 @@ async fn pump(relay: Arc<Relay>, entry: Arc<DriverEntry>, mut events: broadcast:
     }
 }
 
-/// A direct tab's URL and title, read in browse's isolated world.
-async fn refresh_title(relay: &Arc<Relay>, tab: i64) {
+/// A direct tab's URL and title, read in browse's isolated world without changing the cached page.
+pub(crate) async fn direct_page_info(relay: &Relay, tab: i64) -> (Option<String>, Option<String>) {
     let found = relay.st().tabs.get(&tab).and_then(|t| Some((t.direct()?.raw_driver.clone(), t.main_frame.clone()?)));
-    let Some((raw, main)) = found else { return };
+    let Some((raw, main)) = found else { return (None, None) };
     let realm = Realm { frame: browse_core::FrameId::from(main), world: World::Isolated };
     let opts = CallOptions { returns: Returns::Json, await_promise: false, user_activation: false };
-    let Ok(Ok(Ok(Evaluated::Json(Value::Array(values))))) = tokio::time::timeout(Duration::from_secs(2), raw.evaluate(&realm, "[location.href, document.title]", opts)).await else {
-        return;
+    let Ok(Ok(Ok(Evaluated::Json(Value::Array(values))))) = tokio::time::timeout(Duration::from_secs(2), raw.evaluate(&realm, &browse_page::packaged::TAB_INFO.call(&[]), opts)).await else {
+        return (None, None);
     };
+    (values.first().and_then(Value::as_str).map(str::to_string), values.get(1).and_then(Value::as_str).map(str::to_string))
+}
+
+async fn refresh_title(relay: &Arc<Relay>, tab: i64) {
+    let (url, title) = direct_page_info(relay, tab).await;
     if let Some(entry) = relay.st().tabs.get_mut(&tab) {
-        if let Some(url) = values.first().and_then(Value::as_str) {
-            entry.url = url.to_string();
+        if let Some(url) = url {
+            entry.set_url(url);
         }
-        if let Some(title) = values.get(1).and_then(Value::as_str) {
-            entry.title = title.to_string();
+        if let Some(title) = title {
+            entry.title = title;
         }
     }
 }

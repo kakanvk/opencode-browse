@@ -64,16 +64,26 @@ export function createRelayDebugger(
 
   /**
    * Removes foreign extension frames from `tabId`. Never called autonomously on detach or sendCommand failure:
-   * only runs when the relay explicitly authorizes eviction via `debugger.attach { tabId, evict: true }`.
+   * only runs when the relay explicitly authorizes eviction via `debugger.attach { tabId, evict: true }`. Returns how
+   * many frames it removed.
    */
-  const evictForeignFrames = async (tabId: number) => {
-    // A tab the page-status script isn't in yet gets it injected first.
-    const result: unknown = await withTimeout(
-      PageScripts.send(tabId, { action: "evict-extension-frames" }).catch(() => undefined),
-      EVICT_TIMEOUT,
+  const evictForeignFrames = async (tabId: number): Promise<number> => {
+    // Every frame of the tab, each with its own wait: a cross-site frame's document is out of the top frame's reach,
+    // so a popup another extension put inside it is only removed by the script there. A frame the page-status script
+    // isn't in yet gets it injected first.
+    const frameIds = await withTimeout(PageScripts.frames(tabId), EVICT_TIMEOUT)
+    const counts = await Promise.all(
+      (Array.isArray(frameIds) ? frameIds : [0]).map(async (frameId) => {
+        const result: unknown = await withTimeout(
+          PageScripts.send(tabId, { action: "evict-extension-frames" }, frameId).catch(() => undefined),
+          EVICT_TIMEOUT,
+        )
+        return isJsonObject(result) && typeof result.removed === "number" ? result.removed : 0
+      }),
     )
-    const removed = isJsonObject(result) && typeof result.removed === "number" ? result.removed : 0
+    const removed = counts.reduce((sum, count) => sum + count, 0)
     if (removed) deps.log.add("evict", { tabId, removed })
+    return removed
   }
 
   /** The tab outlived the detach: attach again and say where it ended up, instead of reporting it closed. */

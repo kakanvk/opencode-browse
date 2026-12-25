@@ -37,6 +37,11 @@ fn def(key: &str, code: &str, text: &str) -> KeyDef {
 
 /// A US keyboard layout key (pure DOM key/code/text).
 pub fn key_definition(name: &str) -> Option<KeyDef> {
+    key_definition_in(name, false)
+}
+
+/// [key_definition], with Cyrillic and Greek letters on their physical keys when `layouts` is on (Labs).
+pub fn key_definition_in(name: &str, layouts: bool) -> Option<KeyDef> {
     let named = match name {
         "Enter" | "Return" => Some(def("Enter", "Enter", "\r")),
         "Tab" => Some(def("Tab", "Tab", "")),
@@ -86,12 +91,119 @@ pub fn key_definition(name: &str) -> Option<KeyDef> {
     if chars.next().is_some() {
         return None;
     }
-    char_definition(c).map(|(def, _)| def)
+    char_definition_in(c, layouts).map(|(def, _)| def)
+}
+
+/// The Labs feature that types Cyrillic and Greek letters as keys instead of inserting them.
+pub(crate) const LAYOUTS_LAB: &str = "keyLayouts";
+
+/// Lowercase letters of layouts that give each letter its own key: Cyrillic JCUKEN (Russian, with the Ukrainian,
+/// Belarusian and Kazakh letters) and monotonic Greek. Uppercase is the same key with Shift. Accented letters need
+/// dead keys or AltGr, which differ between layouts, so they stay inserted text.
+const LAYOUT_LETTERS: &[(char, &str)] = &[
+    ('ё', "Backquote"),
+    ('й', "KeyQ"),
+    ('ц', "KeyW"),
+    ('у', "KeyE"),
+    ('к', "KeyR"),
+    ('е', "KeyT"),
+    ('н', "KeyY"),
+    ('г', "KeyU"),
+    ('ш', "KeyI"),
+    ('щ', "KeyO"),
+    ('з', "KeyP"),
+    ('х', "BracketLeft"),
+    ('ъ', "BracketRight"),
+    ('ф', "KeyA"),
+    ('ы', "KeyS"),
+    ('в', "KeyD"),
+    ('а', "KeyF"),
+    ('п', "KeyG"),
+    ('р', "KeyH"),
+    ('о', "KeyJ"),
+    ('л', "KeyK"),
+    ('д', "KeyL"),
+    ('ж', "Semicolon"),
+    ('э', "Quote"),
+    ('я', "KeyZ"),
+    ('ч', "KeyX"),
+    ('с', "KeyC"),
+    ('м', "KeyV"),
+    ('и', "KeyB"),
+    ('т', "KeyN"),
+    ('ь', "KeyM"),
+    ('б', "Comma"),
+    ('ю', "Period"),
+    // Ukrainian and Belarusian.
+    ('і', "KeyS"),
+    ('ї', "BracketRight"),
+    ('є', "Quote"),
+    ('ґ', "IntlBackslash"),
+    ('ў', "KeyO"),
+    // Kazakh, on the digit row.
+    ('ә', "Digit2"),
+    ('ң', "Digit4"),
+    ('ғ', "Digit5"),
+    ('ү', "Digit8"),
+    ('ұ', "Digit9"),
+    ('қ', "Digit0"),
+    ('ө', "Minus"),
+    ('һ', "Equal"),
+    // Greek; final sigma has its own key, and its uppercase is Σ on σ's key.
+    ('ς', "KeyW"),
+    ('ε', "KeyE"),
+    ('ρ', "KeyR"),
+    ('τ', "KeyT"),
+    ('υ', "KeyY"),
+    ('θ', "KeyU"),
+    ('ι', "KeyI"),
+    ('ο', "KeyO"),
+    ('π', "KeyP"),
+    ('α', "KeyA"),
+    ('σ', "KeyS"),
+    ('δ', "KeyD"),
+    ('φ', "KeyF"),
+    ('γ', "KeyG"),
+    ('η', "KeyH"),
+    ('ξ', "KeyJ"),
+    ('κ', "KeyK"),
+    ('λ', "KeyL"),
+    ('ζ', "KeyZ"),
+    ('χ', "KeyX"),
+    ('ψ', "KeyC"),
+    ('ω', "KeyV"),
+    ('β', "KeyB"),
+    ('ν', "KeyN"),
+    ('μ', "KeyM"),
+];
+
+/// The physical key of a Cyrillic or Greek letter and whether it needs Shift.
+fn layout_letter(c: char) -> Option<(&'static str, bool)> {
+    let find = |c: char| LAYOUT_LETTERS.iter().find(|(letter, _)| *letter == c).map(|(_, code)| *code);
+    if let Some(code) = find(c) {
+        return Some((code, false));
+    }
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(l), None) if l != c => find(l).map(|code| (code, true)),
+        _ => None,
+    }
 }
 
 /// The key for a typed character and whether it needs Shift.
 pub fn char_definition(c: char) -> Option<(KeyDef, bool)> {
+    char_definition_in(c, false)
+}
+
+/// [char_definition], with Cyrillic and Greek letters on their physical keys when `layouts` is on (Labs).
+pub fn char_definition_in(c: char, layouts: bool) -> Option<(KeyDef, bool)> {
     let s = c.to_string();
+    if layouts
+        && !c.is_ascii()
+        && let Some((code, shift)) = layout_letter(c)
+    {
+        return Some((def(&s, code, &s), shift));
+    }
     if c.is_ascii_lowercase() {
         let upper = c.to_ascii_uppercase();
         return Some((def(&s, &format!("Key{upper}"), &s), false));
@@ -147,6 +259,11 @@ pub fn modifier_flag(key: &str) -> Modifiers {
 
 /// Splits "Control+Shift+K" into modifiers and the key; "ControlOrMeta" is Meta on macOS.
 pub fn parse_combo(combo: &str, mac: bool) -> Result<(Vec<String>, String)> {
+    parse_combo_in(combo, mac, false)
+}
+
+/// [parse_combo], taking Cyrillic and Greek letters as keys when `layouts` is on (Labs).
+pub fn parse_combo_in(combo: &str, mac: bool, layouts: bool) -> Result<(Vec<String>, String)> {
     let combo = combo.trim();
     if combo.is_empty() {
         bail!("Empty key");
@@ -182,7 +299,7 @@ pub fn parse_combo(combo: &str, mac: bool) -> Result<(Vec<String>, String)> {
         "ControlOrMeta" => if mac { "Meta".into() } else { "Control".into() },
         _ => key,
     };
-    if key_definition(&key).is_none() {
+    if key_definition_in(&key, layouts).is_none() {
         bail!("Unknown key {key:?}. Use a character, or a name such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown, F5");
     }
     Ok((modifiers, key))
@@ -194,10 +311,13 @@ pub struct Input<'a> {
     state: MutexGuard<'a, InputState>,
     human: bool,
     mac: bool,
+    layouts: bool,
+    shift_enter: bool,
     viewport: Option<(f64, f64)>,
     pub modifiers: Modifiers,
     bounded: bool,
     pressed: bool,
+    released: bool,
 }
 
 struct CancelButtonGuard<'b> {
@@ -234,18 +354,20 @@ impl<'a> Input<'a> {
             .platform()
             .map(|p| p.to_ascii_lowercase().contains("mac"))
             .unwrap_or(false);
-        let mut input = Input { page, state, human, mac, viewport: None, modifiers: Modifiers::NONE, bounded: false, pressed: false };
+        let mut input = Input { page, state, human, mac, layouts: false, shift_enter: false, viewport: None, modifiers: Modifiers::NONE, bounded: false, pressed: false, released: false };
         let _ = input.release_abandoned().await;
         input
     }
 
     /// Releases any mouse buttons left down or uncertain by a cancelled, timed-out, or failed press before the next input action.
     async fn release_abandoned(&mut self) -> Result<()> {
+        if self.state.abandoned_buttons & Self::button_bit("left") == 0 {
+            self.state.drag_start = None;
+        }
         if self.state.abandoned_buttons == 0 {
             return Ok(());
         }
         let abandoned = self.state.abandoned_buttons;
-        let at = self.state.pointer.unwrap_or(Point { x: 0.0, y: 0.0 });
         let driver = self.page.driver().clone();
         let mut first_err: Option<anyhow::Error> = None;
         for name in ["left", "right", "middle", "back", "forward"] {
@@ -253,11 +375,25 @@ impl<'a> Input<'a> {
             if abandoned & bit == 0 {
                 continue;
             }
+            if name == "left" && self.page.dialog().is_none() {
+                match self.release_failed_drag().await {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) if self.page.dialog().is_none() => {
+                        // Releasing where the drag got to would drop it on the target: keep the button for the next action.
+                        first_err.get_or_insert(error);
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+            }
             if self.page.dialog().is_some() {
                 let remaining = std::mem::take(&mut self.state.abandoned_buttons);
                 self.state.buttons &= !remaining;
+                self.state.drag_start = None;
                 return if self.page.blocking_dialog().is_some() { Err(Interrupted.into()) } else { Ok(()) };
             }
+            let at = self.state.pointer.unwrap_or(Point { x: 0.0, y: 0.0 });
             let event = PointerEvent::Up {
                 x: at.x, y: at.y, button: MouseButton::from_name(name).unwrap_or(MouseButton::Left),
                 click_count: 1, modifiers: self.modifiers,
@@ -268,6 +404,7 @@ impl<'a> Input<'a> {
                 _ = Self::dialog_pauses_on(self.page) => {
                     let remaining = std::mem::take(&mut self.state.abandoned_buttons);
                     self.state.buttons &= !remaining;
+                    self.state.drag_start = None;
                     return Err(Interrupted.into());
                 }
                 _ = tokio::time::sleep(BOUNDED_REPLY) => Err(anyhow!("timed out releasing abandoned {name} mouse button")),
@@ -290,8 +427,66 @@ impl<'a> Input<'a> {
         }
     }
 
+    /// Releases the left button a failed drag left down back where the drag started: first a move there with the
+    /// button still held, then the release. Pages that drop wherever the pointer last moved need the move, not just
+    /// a release somewhere else. Ok(false) when no failed drag is waiting, so the caller releases as usual.
+    ///
+    /// Hidden tabs can stall a move for seconds until a press or release flushes it, so a slow move is not a failure:
+    /// the release goes out after it (CDP keeps input in order). Only a move that errors (a popup or dialog took the
+    /// page) keeps the button down, so it isn't released over the target.
+    async fn release_failed_drag(&mut self) -> Result<bool> {
+        let bit = Self::button_bit("left");
+        let Some(start) = self.state.drag_start else { return Ok(false) };
+        if (self.state.buttons | self.state.abandoned_buttons) & bit == 0 {
+            self.state.drag_start = None;
+            return Ok(false);
+        }
+        let modifiers = self.modifiers;
+        let driver = self.page.driver().clone();
+        let mut move_fut = driver.pointer(PointerEvent::Move { x: start.x, y: start.y, modifiers });
+        let mut move_done = tokio::select! {
+            biased;
+            _ = Self::dialog_pauses_on(self.page) => return Err(Interrupted.into()),
+            result = &mut move_fut => { result.map_err(crate::page::driver_error)?; true }
+            _ = tokio::time::sleep(MOVE_ACK_WAIT) => false,
+        };
+        self.state.pointer = Some(start);
+        let mut up_fut = driver.pointer(PointerEvent::Up { x: start.x, y: start.y, button: MouseButton::Left, click_count: 1, modifiers });
+        let deadline = tokio::time::sleep(BOUNDED_REPLY);
+        tokio::pin!(deadline);
+        let released = loop {
+            tokio::select! {
+                biased;
+                _ = Self::dialog_pauses_on(self.page) => return Err(Interrupted.into()),
+                // Polled only to drive it; the release's answer is what counts, and it comes after the move's.
+                _ = &mut move_fut, if !move_done => move_done = true,
+                result = &mut up_fut => break result.map_err(crate::page::driver_error),
+                _ = &mut deadline => break Err(anyhow!("timed out releasing the left mouse button where the failed drag started")),
+            }
+        };
+        released?;
+        self.state.buttons &= !bit;
+        self.state.abandoned_buttons &= !bit;
+        self.state.drag_start = None;
+        Ok(true)
+    }
+
     pub fn human(&self) -> bool {
         self.human
+    }
+
+    /// Types Cyrillic and Greek letters as keys on their layout's physical keys (Labs), instead of inserting them.
+    pub fn set_layouts(&mut self, layouts: bool) {
+        self.layouts = layouts;
+    }
+
+    pub fn layouts(&self) -> bool {
+        self.layouts
+    }
+
+    /// Types newlines as Shift+Enter (Labs), the line break web chats take without sending the message.
+    pub fn set_shift_enter(&mut self, shift_enter: bool) {
+        self.shift_enter = shift_enter;
     }
 
     pub fn mac(&self) -> bool {
@@ -305,6 +500,11 @@ impl<'a> Input<'a> {
     /// Whether a mouse button press was sent to the page.
     pub fn pressed(&self) -> bool {
         self.pressed
+    }
+
+    /// Whether a mouse release went out in this action, even if its answer never came back.
+    pub fn released(&self) -> bool {
+        self.released
     }
 
     /// Resolves once a dialog opens that stops input. One browse answers itself (an auto policy, a beforeunload)
@@ -602,6 +802,7 @@ impl<'a> Input<'a> {
             click_count: click_count.max(1) as u32,
             modifiers: self.modifiers,
         };
+        self.released = true;
         let outcome = match Self::dispatch_on(page, bounded, move |d| async move { d.pointer(event).await }).await {
             // The release was delivered and the page closed its own tab in response (`window.close()` in a click
             // handler): the click happened. Chrome drops the command's answer with the tab; Firefox answers first.
@@ -660,6 +861,36 @@ impl<'a> Input<'a> {
         }
         self.move_to(at, 1).await?;
         self.click_after_move(button, count).await
+    }
+
+    /// Presses `button` at `at`, keeps it down for `ms` milliseconds, then releases it: a long press (click's `hold`).
+    pub async fn hold(&mut self, at: Point, button: &str, ms: u64) -> Result<()> {
+        if !self.human && self.page.driver().flushes_move_on_down() {
+            self.move_and_down(at, button, 1).await?;
+        } else {
+            self.move_to(at, 1).await?;
+            self.down(button, 1).await?;
+        }
+        self.bounded |= Self::is_new_tab_click(button, self.modifiers);
+        let bit = Self::button_bit(button);
+        let page = self.page.as_ref();
+        // While the button is held, a stopped call (the future dropped mid-sleep) leaves it marked abandoned, so the
+        // next input action releases it; a dialog the press opened ends the hold, as it would end a drag.
+        let armed = std::sync::atomic::AtomicBool::new(true);
+        let cancel_guard = CancelButtonGuard { page, state: &mut self.state, bit, armed: &armed };
+        let paused = tokio::select! {
+            biased;
+            _ = Self::dialog_pauses_on(page) => true,
+            _ = human::sleep_ms(ms as f64) => false,
+        };
+        armed.store(false, std::sync::atomic::Ordering::Relaxed);
+        if paused {
+            cancel_guard.state.buttons &= !bit;
+            cancel_guard.state.abandoned_buttons &= !bit;
+            return Err(Interrupted.into());
+        }
+        drop(cancel_guard);
+        self.up(button, 1).await
     }
 
     /// Presses and releases at the pointer's current position, after a caller has moved it there.
@@ -749,25 +980,25 @@ impl<'a> Input<'a> {
     pub async fn press(&mut self, combo: &str) -> Result<()> {
         let mut chars = combo.chars();
         if let (Some(c), None) = (chars.next(), chars.next())
-            && char_definition(c).is_none()
-            && key_definition(combo).is_none()
+            && char_definition_in(c, self.layouts).is_none()
+            && key_definition_in(combo, self.layouts).is_none()
         {
             if self.human {
                 self.state.before_key().await;
             }
             return self.insert_text(combo).await;
         }
-        let (modifiers, key) = parse_combo(combo, self.mac)?;
+        let (modifiers, key) = parse_combo_in(combo, self.mac, self.layouts)?;
         let mut held = Vec::new();
         for modifier in &modifiers {
             let def = key_definition(modifier).unwrap();
             self.key_down(&def).await?;
             held.push(def);
         }
-        let mut def = key_definition(&key).unwrap();
+        let mut def = key_definition_in(&key, self.layouts).unwrap();
         if self.modifiers.contains(Modifiers::SHIFT)
             && def.key.chars().count() == 1
-            && let Some(upper) = shifted(&def.key)
+            && let Some(upper) = shifted(&def)
         {
             def.key = upper.clone();
             def.text = upper;
@@ -800,8 +1031,9 @@ impl<'a> Input<'a> {
     /// Types a run of characters, holding Shift down across neighbouring shifted keys as a person does.
     async fn type_run(&mut self, text: &str, delay_ms: f64, shift: &mut Option<KeyDef>) -> Result<()> {
         for c in text.chars() {
-            match char_definition(c) {
+            match char_definition_in(c, self.layouts) {
                 Some((def, needs_shift)) => {
+                    let needs_shift = needs_shift || (self.shift_enter && def.key == "Enter");
                     if needs_shift && shift.is_none() && !self.modifiers.contains(Modifiers::SHIFT) {
                         let held = shift_definition(self.human);
                         self.key_down(&held).await?;
@@ -829,6 +1061,16 @@ impl<'a> Input<'a> {
             }
         }
         Ok(())
+    }
+
+    /// type's text: key by key, or with `insert` (execute's keyboard.insertText, not in type's schema) in one input
+    /// event and no key events, as Playwright does, so a page that moves the focus on input can't split it across fields.
+    pub async fn enter_text(&mut self, text: &str, delay_ms: f64, insert: bool) -> Result<()> {
+        match insert {
+            false => self.type_text(text, delay_ms).await,
+            true if text.is_empty() => Ok(()),
+            true => self.insert_text(text).await,
+        }
     }
 
     pub async fn insert_text(&mut self, text: &str) -> Result<()> {
@@ -892,7 +1134,10 @@ impl<'a> Input<'a> {
                 if error.downcast_ref::<Interrupted>().is_some() {
                     armed.store(false, std::sync::atomic::Ordering::Relaxed);
                 } else {
+                    // The button is released later, by reset() or the next input action. Releasing it over the target
+                    // would drop a drag already reported as failed, so the pointer goes back to the start first.
                     cancel_guard.state.pointer = Some(to);
+                    cancel_guard.state.drag_start = Some(from);
                 }
                 Err(error)
             }
@@ -909,6 +1154,13 @@ impl<'a> Input<'a> {
         for button in ["left", "right", "middle", "back", "forward"] {
             let bit = Self::button_bit(button);
             if (self.state.buttons | self.state.abandoned_buttons) & bit != 0 {
+                if button == "left" && self.page.dialog().is_none() {
+                    match self.release_failed_drag().await {
+                        Ok(false) => {}
+                        // Released at the start, or still abandoned: the next input action tries again, never at the target.
+                        Ok(true) | Err(_) => continue,
+                    }
+                }
                 let _ = self.up(button, 1).await;
             }
         }
@@ -919,12 +1171,31 @@ impl<'a> Input<'a> {
     }
 }
 
-fn shifted(key: &str) -> Option<String> {
-    let c = key.chars().next()?;
+/// Another extension's popup (an autofill menu the click itself opened, say) can take the debugger while the release
+/// is in flight. The page may already have the click, so don't pass on advice to retry, which would click it twice.
+pub(crate) fn after_release(error: anyhow::Error, released: bool) -> anyhow::Error {
+    let message = error.to_string();
+    if !released || !(crate::navigation::is_protected_ui_error(&error) || message.contains(crate::snapshot::INTERRUPTED_COMMAND)) {
+        return error;
+    }
+    anyhow!(
+        "The click was sent, but another extension's popup (an autofill menu or passkey prompt, maybe) took over the page before browse heard back, so the page may already have handled it. Press Escape (without a ref or selector) to dismiss an unwanted autofill popup, or use the handoff tool if the user needs to complete it, then check the page before clicking again: a blind retry could click twice."
+    )
+}
+
+/// What a letter key types with Shift held: its uppercase, when that's on the same key (not `ς`, whose `Σ` is on `σ`'s).
+fn shifted(key: &KeyDef) -> Option<String> {
+    let c = key.key.chars().next()?;
     if c.is_ascii_lowercase() {
         return Some(c.to_ascii_uppercase().to_string());
     }
-    None
+    let (code, false) = layout_letter(c)? else { return None };
+    let mut upper = c.to_uppercase();
+    let upper = match (upper.next(), upper.next()) {
+        (Some(u), None) if u != c => u,
+        _ => return None,
+    };
+    (code == key.code && layout_letter(upper) == Some((code, true))).then(|| upper.to_string())
 }
 
 /// The Shift key a run of shifted characters holds: people use either hand; without human input, the left one.
@@ -965,6 +1236,37 @@ mod tests {
         assert_eq!(char_definition('é'), None);
         assert_eq!(key_definition("F5").unwrap().code, "F5");
         assert_eq!(key_definition("Enter").unwrap().text, "\r");
+    }
+
+    #[test]
+    fn cyrillic_and_greek_letters_map_to_their_keys_only_with_the_lab_on() {
+        for c in ['а', 'Ж', 'ς', 'ґ'] {
+            assert_eq!(char_definition(c), None, "{c} stays inserted text with the lab off");
+        }
+        let key = |c: char| char_definition_in(c, true).map(|(def, shift)| (def.code, def.key, def.text, shift));
+        assert_eq!(key('а'), Some(("KeyF".into(), "а".into(), "а".into(), false)));
+        assert_eq!(key('А'), Some(("KeyF".into(), "А".into(), "А".into(), true)));
+        assert_eq!(key('ж'), Some(("Semicolon".into(), "ж".into(), "ж".into(), false)));
+        assert_eq!(key('ґ').unwrap().0, "IntlBackslash");
+        assert_eq!(key('Ў').unwrap().0, "KeyO");
+        assert_eq!(key('Ә'), Some(("Digit2".into(), "Ә".into(), "Ә".into(), true)));
+        assert_eq!(key('ς'), Some(("KeyW".into(), "ς".into(), "ς".into(), false)));
+        assert_eq!(key('Σ'), Some(("KeyS".into(), "Σ".into(), "Σ".into(), true)));
+        assert_eq!(key('é'), None);
+        assert_eq!(key('ά'), None);
+        assert_eq!(key('a').unwrap().0, "KeyA");
+        assert!(parse_combo("Shift+а", false).is_err());
+        assert_eq!(parse_combo_in("Shift+а", false, true).unwrap().1, "а");
+    }
+
+    #[test]
+    fn shift_uppercases_a_letter_on_the_same_key() {
+        let key = |name: &str| key_definition_in(name, true).unwrap();
+        assert_eq!(shifted(&key("a")).as_deref(), Some("A"));
+        assert_eq!(shifted(&key("а")).as_deref(), Some("А"));
+        assert_eq!(shifted(&key("σ")).as_deref(), Some("Σ"));
+        assert_eq!(shifted(&key("ς")), None, "Σ is on σ's key");
+        assert_eq!(shifted(&key("1")), None);
     }
 
     #[derive(Clone, Copy)]
@@ -1108,6 +1410,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn newlines_are_shift_enter_only_when_asked() {
+        let (page, tab) = recording_page().await;
+        let mut input = Input::new(&page, false).await;
+        input.type_text("a\n", 0.0).await.unwrap();
+        assert!(tab.keys.lock().unwrap().iter().all(|key| key.modifiers == Modifiers::NONE), "a plain Enter by default");
+        tab.keys.lock().unwrap().clear();
+        input.set_shift_enter(true);
+        input.type_text("a\n\nb", 0.0).await.unwrap();
+        let keys = tab.keys.lock().unwrap();
+        let codes: Vec<&str> = keys.iter().map(|key| key.code.as_str()).collect();
+        let shift = codes[2];
+        assert!(matches!(shift, "ShiftLeft" | "ShiftRight"), "{codes:?}");
+        assert_eq!(codes, ["KeyA", "KeyA", shift, "Enter", "Enter", "Enter", "Enter", shift, "KeyB", "KeyB"]);
+        assert!(keys.iter().filter(|key| key.code == "Enter").all(|key| key.modifiers.contains(Modifiers::SHIFT)));
+        assert_eq!(keys[9].modifiers, Modifiers::NONE, "Shift is up after the line breaks");
+    }
+
+    #[tokio::test]
     async fn shift_comes_up_before_inserted_text() {
         let (page, tab) = recording_page().await;
         let mut input = Input::new(&page, false).await;
@@ -1168,6 +1488,48 @@ mod tests {
         assert_eq!(*bidi.order.lock().unwrap(), vec!["move-sent", "move-ack", "down", "up"]);
     }
 
+    #[tokio::test]
+    async fn hold_keeps_the_button_down_before_releasing() {
+        for flushes_on_down in [false, true] {
+            let (page, tab) = recording_page_with(flushes_on_down, MoveBehavior::Immediate).await;
+            let mut input = Input::new(&page, false).await;
+            let started = std::time::Instant::now();
+            input.hold(Point { x: 10.0, y: 20.0 }, "left", 120).await.unwrap();
+            assert!(started.elapsed() >= std::time::Duration::from_millis(120), "released too soon");
+            assert!(input.pressed() && input.state.buttons == 0, "the button is up afterwards");
+            assert_eq!(*tab.order.lock().unwrap(), vec!["move-sent", "move-ack", "down", "up"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hold_stopped_mid_press_is_released_by_the_next_action() {
+        let (page, tab) = recording_page().await;
+        {
+            let mut input = Input::new(&page, false).await;
+            let stopped = tokio::time::timeout(std::time::Duration::from_millis(60), input.hold(Point { x: 10.0, y: 20.0 }, "left", 30_000)).await;
+            assert!(stopped.is_err(), "the hold was still pressing");
+        }
+        assert_eq!(*tab.order.lock().unwrap(), vec!["move-sent", "move-ack", "down"]);
+        let input = Input::new(&page, false).await;
+        assert_eq!(*tab.order.lock().unwrap(), vec!["move-sent", "move-ack", "down", "up"], "the next action lets go first");
+        assert_eq!((input.state.buttons, input.state.abandoned_buttons), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_dialog_opened_by_the_press_ends_the_hold() {
+        let (page, tab) = recording_page().await;
+        let events = tab.events.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let dialog = browse_core::Dialog { kind: browse_core::DialogKind::Confirm, message: "sure?".into(), default_prompt: String::new(), url: "about:blank".into() };
+            let _ = events.send(browse_core::PageEvent::DialogOpened(dialog));
+        });
+        let mut input = Input::new(&page, false).await;
+        let held = tokio::time::timeout(std::time::Duration::from_secs(5), input.hold(Point { x: 10.0, y: 20.0 }, "left", 30_000)).await.expect("the hold ignored the dialog");
+        assert!(held.unwrap_err().downcast_ref::<Interrupted>().is_some());
+        assert_eq!((input.state.buttons, input.state.abandoned_buttons), (0, 0));
+    }
+
     #[derive(Clone, Copy)]
     enum RealCdpCase {
         ImmediateOk,
@@ -1190,6 +1552,8 @@ mod tests {
         up_sent: tokio::sync::Notify,
         up_actions: Mutex<std::collections::VecDeque<UpAction>>,
         first_move_held: std::sync::atomic::AtomicBool,
+        /// Moves with a button held never answer, like a hidden tab's stalled ones.
+        held_moves_pend: std::sync::atomic::AtomicBool,
         case: RealCdpCase,
     }
 
@@ -1203,6 +1567,7 @@ mod tests {
                 up_sent: tokio::sync::Notify::new(),
                 up_actions: Mutex::new(std::collections::VecDeque::new()),
                 first_move_held: false.into(),
+                held_moves_pend: false.into(),
                 case,
             });
             let driver: Arc<dyn browse_core::TabDriver> = browse_cdp::CdpTabDriver::new(cdp.clone());
@@ -1237,6 +1602,11 @@ mod tests {
             if method == "Input.dispatchMouseEvent" {
                 self.mouse_events.lock().unwrap().push(params.clone());
                 match params["type"].as_str() {
+                    Some("mouseMoved")
+                        if params["buttons"] != 0 && self.held_moves_pend.load(std::sync::atomic::Ordering::SeqCst) =>
+                    {
+                        std::future::pending::<()>().await
+                    }
                     Some("mouseMoved")
                         if !matches!(self.case, RealCdpCase::ImmediateOk)
                             && !self.first_move_held.swap(true, std::sync::atomic::Ordering::SeqCst) =>
@@ -1529,6 +1899,69 @@ mod tests {
             let last = events.last().unwrap();
             assert_eq!((&last["type"], &last["buttons"], &last["button"], &last["force"]),
                 (&serde_json::json!("mouseMoved"), &serde_json::json!(0), &serde_json::json!("none"), &serde_json::json!(0.0)));
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_drag_moves_back_to_its_start_before_releasing() {
+        // A popup took over before the release at the target went out. Neither the cleanup nor the next action
+        // (Escape, say) may drop it there: the pointer goes back to the start with the button held, then releases.
+        fn assert_returned_to_start(events: &[serde_json::Value]) {
+            let after: Vec<_> = events.iter().skip_while(|e| e["type"] != "mousePressed").skip(1).collect();
+            let release = after.iter().rposition(|e| e["type"] == "mouseReleased").expect("no release");
+            assert!(release > 0, "{after:?}");
+            let (moved, released) = (after[release - 1], after[release]);
+            assert_eq!((&moved["type"], &moved["x"], &moved["y"], &moved["buttons"]),
+                (&serde_json::json!("mouseMoved"), &serde_json::json!(10.0), &serde_json::json!(20.0), &serde_json::json!(1)), "{after:?}");
+            assert_eq!((&released["x"], &released["y"]), (&serde_json::json!(10.0), &serde_json::json!(20.0)));
+            // After the drag's own failed release, nothing else goes out at the target.
+            let drag_release = after.iter().position(|e| e["type"] == "mouseReleased").unwrap();
+            assert!(after[drag_release + 1..].iter().all(|e| (&e["x"], &e["y"]) != (&serde_json::json!(80.0), &serde_json::json!(90.0))), "{after:?}");
+        }
+        let (from, to) = (Point { x: 10.0, y: 20.0 }, Point { x: 80.0, y: 90.0 });
+
+        // The next action releases it.
+        let (cdp, page) = RealPointerCdp::attach(RealCdpCase::ImmediateOk).await;
+        cdp.queue_up(&[UpAction::Fail]);
+        {
+            let mut input = Input::new(&page, false).await;
+            assert!(input.drag(from, to, 1).await.is_err());
+        }
+        drop(Input::new(&page, false).await);
+        assert_returned_to_start(&cdp.mouse_events.lock().unwrap());
+        assert_eq!(page.input.lock().await.pointer, Some(from));
+
+        // reset() after the failed drag releases it.
+        let (cdp, page) = RealPointerCdp::attach(RealCdpCase::ImmediateOk).await;
+        cdp.queue_up(&[UpAction::Fail]);
+        {
+            let mut input = Input::new(&page, false).await;
+            assert!(input.drag(from, to, 1).await.is_err());
+            input.reset().await;
+            assert_eq!((input.state.abandoned_buttons, input.state.buttons, input.state.pointer), (0, 0, Some(from)));
+        }
+        assert_returned_to_start(&cdp.mouse_events.lock().unwrap());
+
+        // In a hidden tab the move back can stall: the release still goes out at the start, so the button isn't stuck.
+        for use_reset in [false, true] {
+            let (cdp, page) = RealPointerCdp::attach(RealCdpCase::ImmediateOk).await;
+            cdp.queue_up(&[UpAction::Fail]);
+            {
+                let mut input = Input::new(&page, false).await;
+                assert!(input.drag(from, to, 1).await.is_err());
+                cdp.held_moves_pend.store(true, std::sync::atomic::Ordering::SeqCst);
+                if use_reset {
+                    input.reset().await;
+                }
+            }
+            drop(Input::new(&page, false).await);
+            assert_returned_to_start(&cdp.mouse_events.lock().unwrap());
+            {
+                let st = page.input.lock().await;
+                assert_eq!((st.abandoned_buttons, st.buttons, st.pointer), (0, 0, Some(from)), "reset: {use_reset}");
+            }
+            cdp.held_moves_pend.store(false, std::sync::atomic::Ordering::SeqCst);
+            cdp.assert_next_move_clean(&page).await;
         }
     }
 }

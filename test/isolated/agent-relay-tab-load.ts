@@ -447,6 +447,50 @@ test("eviction injects the page script into a tab without it, and never waits on
   }
 })
 
+test("eviction reaches every frame of the tab, so a popup inside a cross-site frame goes too (#686)", async () => {
+  const tabsApi = stub.chrome.tabs as unknown as {
+    sendMessage: (id: number, message: unknown, options?: { frameId?: number }) => Promise<unknown>
+  }
+  const nav = (stub.chrome as unknown as { webNavigation: { getAllFrames: (details: unknown) => Promise<unknown> } }).webNavigation
+  const scripting = (stub.chrome as unknown as { scripting: { executeScript: (injection: unknown) => Promise<unknown> } }).scripting
+  const realTabsSend = tabsApi.sendMessage
+  const realFrames = nav.getAllFrames
+  const realExecute = scripting.executeScript
+  const injectedFrames: number[] = []
+  const asked: number[] = []
+  nav.getAllFrames = async () => [
+    { frameId: 0, url: "http://localhost/" },
+    { frameId: 7, url: "http://127.0.0.1/form" },
+    { frameId: 9, url: "chrome-extension://other/menu.html" },
+  ]
+  tabsApi.sendMessage = async (_id, _message, options) => {
+    const frameId = options?.frameId ?? -1
+    // The cross-site frame doesn't have the script until eviction injects it there.
+    if (frameId === 7 && !injectedFrames.includes(7)) throw new Error("Could not establish connection. Receiving end does not exist.")
+    asked.push(frameId)
+    return { removed: frameId === 7 ? 1 : 0 }
+  }
+  scripting.executeScript = async (injection) => {
+    injectedFrames.push(...((injection as { target: { frameIds?: number[] } }).target.frameIds ?? []))
+    return []
+  }
+  const { createRelayDebugger } = await import("../../src/background/agent-relay/debugger")
+  const { createAgentRelayLog } = await import("../../src/background/agent-relay/log")
+  const log = createAgentRelayLog()
+  const debuggerOps = createRelayDebugger({ log, relayTabs: new Set<number>(), pageStatuses: new Map(), notify: () => {}, forget: () => {}, send: () => {} })
+  const tab = await stub.chrome.tabs.create({ url: "http://localhost/" })
+  try {
+    expect(await debuggerOps.evictForeignFrames(tab.id!)).toBe(1)
+    expect(injectedFrames).toEqual([7])
+    // Another extension's own frame is never messaged; the page around it removes it.
+    expect(asked.sort()).toEqual([0, 7])
+  } finally {
+    tabsApi.sendMessage = realTabsSend
+    nav.getAllFrames = realFrames
+    scripting.executeScript = realExecute
+  }
+})
+
 test("a command the debugger detaches under reattaches transiently without evicting, preserves foreign UI on ATTACH_REFUSED, and only replays read-only commands (#586)", async () => {
   const debuggerApi = (stub.chrome as unknown as {
     debugger: {
@@ -579,6 +623,7 @@ test("debugger.attach evicts foreign frames only when params.evict === true and 
   const realAttach = debuggerApi.attach
   const realTabsSend = tabsApi.sendMessage
   const order: string[] = []
+  let removed = 1
   debuggerApi.attach = async (debuggee, version) => {
     order.push("attach")
     return realAttach(debuggee, version)
@@ -586,7 +631,7 @@ test("debugger.attach evicts foreign frames only when params.evict === true and 
   tabsApi.sendMessage = async (_id: number, message: unknown) => {
     if ((message as { action?: string })?.action === "evict-extension-frames") {
       order.push("evict")
-      return { removed: 1 }
+      return { removed }
     }
     return undefined
   }
@@ -595,14 +640,22 @@ test("debugger.attach evicts foreign frames only when params.evict === true and 
   const { DebuggerHub } = await import("../../src/background/debugger-hub")
   try {
     // Plain debugger.attach never evicts.
-    await answerFor(command("debugger.attach", { tabId }))
+    expect(await answerFor(command("debugger.attach", { tabId }))).toEqual({})
     expect(order).toEqual(["attach"])
 
-    // Explicit debugger.attach { evict: true } evicts BEFORE attaching.
+    // Explicit debugger.attach { evict: true } evicts BEFORE attaching, and says how many frames it removed (#649).
     order.length = 0
     await DebuggerHub.detach(tabId)
-    await answerFor(command("debugger.attach", { tabId, evict: true }))
+    expect(await answerFor(command("debugger.attach", { tabId, evict: true }))).toEqual({ evicted: 1 })
     expect(order).toEqual(["evict", "attach"])
+
+    // A popup that already closed itself leaves nothing to remove: the attach still succeeds, with evicted: 0.
+    order.length = 0
+    removed = 0
+    await DebuggerHub.detach(tabId)
+    expect(await answerFor(command("debugger.attach", { tabId, evict: true }))).toEqual({ evicted: 0 })
+    expect(order).toEqual(["evict", "attach"])
+    removed = 1
 
     // Even with evict: true, a tab in "waiting" (active handoff) is never evicted.
     order.length = 0
@@ -613,7 +666,7 @@ test("debugger.attach evicts foreign frames only when params.evict === true and 
       }),
     )
     await DebuggerHub.detach(tabId)
-    await answerFor(command("debugger.attach", { tabId, evict: true }))
+    expect(await answerFor(command("debugger.attach", { tabId, evict: true }))).toEqual({ evicted: 0 })
     expect(order).toEqual(["attach"])
     await answerFor(command("pageStatus.clear", { tabId }))
   } finally {
@@ -753,7 +806,7 @@ test("tabs.focus activates tab and focuses window only while waiting on a handof
   }
   const commands = createRelayCommands(ctx as never, {
     sendCommand: async () => ({}),
-    evictForeignFrames: async () => {},
+    evictForeignFrames: async () => 0,
     group: async () => 1,
     ungroup: async () => {},
     consumeCanceledUngroup: () => false,

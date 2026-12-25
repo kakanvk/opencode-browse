@@ -124,6 +124,11 @@ export type SnapshotCaptureSettings = {
    * query the caller matches against the rendered lines, so a match late in a long page isn't cut.
    */
   readonly findAll?: boolean
+  /**
+   * Set for a child frame's capture, whose notes are printed only when it has no lines: skip the text note's walk and
+   * its geometry reads when it has some. The document a snapshot targets, a `within` frame included, keeps its notes.
+   */
+  readonly discardNotes?: boolean
 }
 
 export type SnapshotCaptureResult = {

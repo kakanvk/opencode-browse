@@ -5,7 +5,7 @@ import {
   type ExtensionCommand,
   type JsonObject,
 } from "../../agent-relay/protocol"
-import { MUTE_TABS_KEY, muteTabs, type RelayOverrides } from "../../shared/protocol"
+import { MUTE_TABS_KEY, muteTabs, RELAY_LABS, type RelayOverrides } from "../../shared/protocol"
 import type { RelayContext } from "./context"
 import { AgentGroups } from "./groups"
 import type { NetQuiet } from "./net-quiet"
@@ -119,7 +119,7 @@ export function createRelayCommands(
   ctx: RelayContext,
   ops: {
     readonly sendCommand: (params: JsonObject | undefined) => Promise<JsonObject>
-    readonly evictForeignFrames: (tabId: number) => Promise<void>
+    readonly evictForeignFrames: (tabId: number) => Promise<number>
     readonly group: (tabId: number, sessionId: string | undefined, current: WebSocket) => Promise<number>
     readonly ungroup: (tabId: number, options?: { finished?: boolean; released?: boolean }) => Promise<void>
     /** True for the first `tabs.ungroup` after a debugging-bar cancel of a tab an agent opened: it must stay as it is. */
@@ -175,9 +175,11 @@ export function createRelayCommands(
         TabCleanup.touch(tabId)
         // A click's attach comes back here; a failure is told to the user instead of only returned to the relay.
         const clicked = ToolbarNotice.take(tabId)
+        // How many foreign frames an evicting attach removed, so the relay can tell a dismissal from a plain attach.
+        let evicted = 0
         try {
           if (params?.evict === true && ctx.pageStatuses.get(tabId)?.state !== "waiting") {
-            await ops.evictForeignFrames(tabId)
+            evicted = await ops.evictForeignFrames(tabId)
             await sleep(45)
           }
           await DebuggerHub.attach(tabId)
@@ -191,7 +193,7 @@ export function createRelayCommands(
         else await TabCleanup.setReleased(tabId, false)
         ctx.relayTabs.add(tabId)
         ctx.notify()
-        return {}
+        return params?.evict === true ? { evicted } : {}
       }
       case "debugger.detach": {
         const tabId = number(params, "tabId")
@@ -385,6 +387,8 @@ export function createRelayCommands(
             : {}),
           ...(fixed.humanInput === "on" || fixed.humanInput === "off" ? { humanInput: fixed.humanInput } : {}),
         }
+        const labs = Array.isArray(fixed.labs) ? RELAY_LABS.filter((lab) => (fixed.labs as unknown[]).includes(lab)) : []
+        if (labs.length) next.labs = labs
         const named = isJsonObject(params?.browser) ? params.browser : undefined
         ctx.info = {
           overrides: Object.keys(next).length ? next : undefined,

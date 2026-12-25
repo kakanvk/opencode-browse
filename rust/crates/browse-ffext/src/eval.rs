@@ -3,7 +3,8 @@
 //! Security boundary: arbitrary agent-supplied JavaScript is NEVER executed in Firefox's MV2 content-script
 //! realm (`World::Isolated`), because content scripts share `browser.storage` with the extension background page.
 //! Only browse's packaged built-in operations (`installHelpers`, `installInjected`, allowlisted `callHelper`,
-//! `selectState`, `probe`, `platform`) are translated into named RPCs with structured data args.
+//! `selectState`, `probe`, `platform`, and `packaged` for exact calls of `browse_page::packaged` scripts with JSON
+//! arguments) are translated into named RPCs with structured data args.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,8 +17,8 @@ use serde_json::{Value, json};
 use crate::tab::FfExtTabDriver;
 use crate::transport::RpcError;
 
-const ISOLATED_EVAL_UNSUPPORTED: &str =
-    "isolated eval is not available in the Firefox WebExtension driver; use world: \"main\"";
+pub(crate) const ISOLATED_EVAL_UNSUPPORTED: &str =
+    "isolated eval (the Firefox WebExtension driver only runs page scripts with world: \"main\")";
 
 const ENCODE_CALL_PREFIX: &str =
     "function (spec, ...handles) { const args = JSON.parse(spec).map((a) => \"h\" in a ? handles[a.h] : \"u\" in a ? undefined : a.v); return this.";
@@ -55,6 +56,10 @@ impl FfExtTabDriver {
                     ("probe", json!({}))
                 } else if opts.returns == Returns::Json && !opts.await_promise && expression == "navigator.platform" {
                     ("platform", json!({}))
+                } else if opts.returns == Returns::Json
+                    && let Some((script, args)) = browse_page::packaged::parse_call(expression)
+                {
+                    ("packaged", json!({ "name": script.name, "args": args, "awaitPromise": opts.await_promise }))
                 } else {
                     return Err(DriverError::Unsupported(ISOLATED_EVAL_UNSUPPORTED));
                 };

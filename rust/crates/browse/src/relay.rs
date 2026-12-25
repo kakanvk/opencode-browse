@@ -44,8 +44,28 @@ pub(crate) fn answer_at(endpoint: &str, timeout: Duration) -> Result<Answer, htt
 /// the relay it verified.
 pub(crate) fn probe_endpoint() -> (String, Probe) {
     let endpoint = relay_api::endpoint();
-    let probe = probe_at(&endpoint);
+    let probe = match probe_at(&endpoint) {
+        // Another OS user's relay on the default port answers /version like ours but turns this install's token away:
+        // it can't serve us, so it counts as another program's and an unpinned relay starts on a fallback port.
+        Probe::Running(version) if !crate::legacy::is_legacy(&version) && !recorded(&version) && refuses_token(&endpoint) => Probe::Foreign(format!(
+            "port {} is in use by another user's browse relay, so this one can't use it. Pick another port for browse with OPENCODE_BROWSER_PORT (set it where your agent starts, then restart the agent)",
+            endpoint.rsplit(':').next().unwrap_or("")
+        )),
+        probe => probe,
+    };
     (endpoint, probe)
+}
+
+/// Whether `version` is the relay this install's relay.json records: it is ours without asking.
+fn recorded(version: &Value) -> bool {
+    browse_relay::port::read_relay_state(&relay_api::paths(), browse_relay::port::configured_port()).is_some_and(|state| version["instanceId"] == state.instance_id.as_str())
+}
+
+/// Whether the relay at `endpoint` turns this install's token away (browse_relay::port::refuses_token).
+fn refuses_token(endpoint: &str) -> bool {
+    let Some(token) = relay_api::token() else { return false };
+    let auth = format!("Bearer {token}");
+    matches!(http::request(endpoint, "GET", "/instructions", &[("Authorization", auth.as_str())], None, Some(Duration::from_secs(5))), Ok(response) if browse_relay::port::refuses(response.status, &response.body))
 }
 
 pub fn probe() -> Probe {
@@ -468,6 +488,18 @@ pub fn instructions(client: &str, requested: Option<&str>) -> String {
         .unwrap_or_else(|| browse_relay::surface::instructions(client, requested).to_string())
 }
 
+/// The MCP skill body for `client` (with the tools it asked for): the running relay's, else this build's, without
+/// starting a relay.
+pub fn skill(client: &str, requested: Option<&str>) -> String {
+    let running = match probe() {
+        Probe::Running(_) => authorized("GET", "/skill", &client_header(Some(client), requested), None, Some(Duration::from_secs(10))).ok(),
+        _ => None,
+    };
+    running
+        .and_then(|v| v["skill"].as_str().map(str::to_string))
+        .unwrap_or_else(|| browse_relay::surface::skill(client, requested).to_string())
+}
+
 /// The extension's state (`connected`, `pairingState`, `nextStep`, browsers, tabs) when a relay is running.
 /// `waiting` tells the relay an install is waiting for the extension to come.
 pub fn extension_status(waiting: bool) -> Option<Value> {
@@ -546,6 +578,19 @@ pub fn cli_specs() -> Vec<ToolSpec> {
 }
 
 fn with_labs(mut specs: Vec<ToolSpec>, local: Vec<ToolSpec>) -> Vec<ToolSpec> {
+    for (tool, arg, _) in browse_relay::settings::LAB_ARGS {
+        let Some(schema) = local.iter().find(|s| s.name == tool).and_then(|s| s.input_schema["properties"].get(arg)).cloned() else { continue };
+        if let Some(props) = specs.iter_mut().find(|s| s.name == tool).and_then(|s| s.input_schema.get_mut("properties")).and_then(|p| p.as_object_mut()) {
+            props.entry(arg).or_insert(schema);
+        }
+    }
+    for (tool, action, _) in browse_relay::settings::LAB_ACTIONS {
+        if let Some(values) = specs.iter_mut().find(|s| s.name == tool).and_then(|s| s.input_schema.pointer_mut("/properties/action/enum")).and_then(|v| v.as_array_mut())
+            && !values.iter().any(|v| v == action)
+        {
+            values.push(action.into());
+        }
+    }
     for spec in local {
         if browse_relay::settings::LABS.contains(&spec.name.as_str()) && !specs.iter().any(|s| s.name == spec.name) {
             specs.push(spec);
@@ -612,6 +657,13 @@ mod tests {
         assert_eq!(cli.iter().filter(|s| s.name == "pdf").count(), 1);
         let all = with_labs(local_specs(), local_specs());
         assert_eq!(all.len(), local_specs().len(), "a listed Labs tool isn't added twice");
+        let click = |list: &[ToolSpec]| list.iter().find(|s| s.name == "click").unwrap().input_schema["properties"].get("hold").is_some();
+        assert!(!click(&browse_relay::surface::labs(local_specs(), |_| false)), "a tool list hides a Labs argument that's off");
+        assert!(click(&cli), "the CLI still takes it");
+        let restrict = |list: &[ToolSpec]| list.iter().find(|s| s.name == "tabs").unwrap().input_schema["properties"]["action"]["enum"].as_array().unwrap().iter().any(|v| v == "restrict");
+        assert!(!restrict(&browse_relay::surface::labs(local_specs(), |_| false)), "a tool list hides a Labs action that's off");
+        assert!(restrict(&cli), "the CLI still takes it");
+        assert_eq!(with_labs(local_specs(), local_specs()).iter().find(|s| s.name == "tabs").unwrap().input_schema["properties"]["action"]["enum"], local_specs().iter().find(|s| s.name == "tabs").unwrap().input_schema["properties"]["action"]["enum"], "a listed Labs action isn't added twice");
     }
 
     #[test]

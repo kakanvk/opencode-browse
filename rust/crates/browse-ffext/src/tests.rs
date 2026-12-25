@@ -84,6 +84,21 @@ fn rpc_error_maps_missing_tab_and_window_and_resource_types() {
     };
     assert!(matches!(win_err.into_driver_error(), DriverError::Stale));
 
+    // Unsupported payloads are noun phrases, so the driver suffix reads as one sentence.
+    let unsupported = |message: &str| {
+        RpcError { code: "unsupported".into(), message: message.into(), name: None, stack: None, is_syntax: false }
+            .into_driver_error()
+            .to_string()
+    };
+    assert_eq!(
+        unsupported("Tab focus traversal requires native browser input"),
+        "Tab focus traversal without native browser input is not supported by this browser driver"
+    );
+    assert_eq!(
+        unsupported("focused element is not editable"),
+        "text input into an element that is not editable is not supported by this browser driver"
+    );
+
     assert_eq!(normalize_resource_type("main_frame"), "Document");
     assert_eq!(normalize_resource_type("sub_frame"), "Document");
     assert_eq!(normalize_resource_type("xmlhttprequest"), "XHR");
@@ -274,6 +289,12 @@ async fn p0_isolated_eval_is_refused_without_wire_send_while_packaged_ops_and_do
         assert_eq!(req3["params"]["payload"]["method"], "frameInfo");
         send_json(&mut peer, json!({ "id": req3["id"], "result": { "docToken": "doc-A", "result": { "kind": "json", "value": { "title": "hi" } } } })).await;
 
+        // 3b. A packaged relay script sends ONLY its name + JSON args (never its source)
+        let req3b = recv_json(&mut peer).await;
+        assert_eq!(req3b["params"]["action"], "packaged");
+        assert_eq!(req3b["params"]["payload"], json!({ "name": "handoff-wait", "args": ["h1", 15000], "awaitPromise": true, "expectedDocToken": "doc-A" }));
+        send_json(&mut peer, json!({ "id": req3b["id"], "result": { "docToken": "doc-A", "result": { "kind": "json", "value": "pending" } } })).await;
+
         // 4. Reply-before-pump race: probe returns a DIFFERENT docToken ("doc-B") BEFORE nav.committed is ever sent!
         let req4 = recv_json(&mut peer).await;
         assert_eq!(req4["params"]["action"], "probe");
@@ -369,6 +390,15 @@ async fn p0_isolated_eval_is_refused_without_wire_send_while_packaged_ops_and_do
         .unwrap()
         .unwrap();
     assert!(matches!(info, Evaluated::Json(v) if v == json!({ "title": "hi" })));
+
+    // Packaged relay scripts run by name; the same script with extra code is refused before the wire
+    let wait_opts = CallOptions { returns: Returns::Json, await_promise: true, user_activation: false };
+    let wait = browse_page::packaged::HANDOFF_WAIT.call(&[json!("h1"), json!(15000)]);
+    let waited = tab.evaluate(&realm, &wait, wait_opts).await.unwrap().unwrap();
+    assert!(matches!(waited, Evaluated::Json(v) if v == json!("pending")));
+    let smuggled = format!("({})(browser.storage.local.get())", browse_page::packaged::HANDOFF_WAIT.source);
+    let smuggled = tab.evaluate(&realm, &smuggled, wait_opts).await;
+    assert!(matches!(smuggled, Err(DriverError::Unsupported(msg)) if msg.contains("isolated eval")));
 
     // Reply-before-pump race: changed docToken immediately returns Stale even without nav.committed!
     let raced = tab
@@ -468,7 +498,12 @@ async fn p0_capture_bodies_false_and_mid_flight_cancellation_cleanup_and_disarm(
         assert_eq!(cap_off["params"]["leaseId"], active_lease);
         send_json(&mut peer, json!({ "id": cap_off["id"], "result": { "ok": true } })).await;
 
-        // 3. network_quiet with NetQuietDisarm::Always sends tabs.disarmNetQuiet
+        // 3. network_quiet first keeps the extension watching for its whole wait (plus slack), then with
+        //    NetQuietDisarm::Always sends tabs.disarmNetQuiet
+        let arm_req = recv_json(&mut peer).await;
+        assert_eq!(arm_req["method"], "tabs.armNetQuiet");
+        assert_eq!(arm_req["params"]["tabId"], 5);
+        assert_eq!(arm_req["params"]["durationMs"], 600);
         let disarm_req = recv_json(&mut peer).await;
         assert_eq!(disarm_req["method"], "tabs.disarmNetQuiet");
         assert_eq!(disarm_req["params"]["tabId"], 5);
@@ -596,7 +631,7 @@ async fn p1_honest_input_rejects_scaled_iframe_cross_frame_drag_and_cancelled_dr
     assert!(matches!(xframe, Err(DriverError::Unsupported("cross-frame drag"))));
 
     let unaccepted = tab.drag((10.0, 10.0), (20.0, 20.0), &[], Modifiers::NONE).await;
-    assert!(matches!(unaccepted, Err(DriverError::Unsupported("drag cancelled or drop not accepted"))));
+    assert!(matches!(unaccepted, Err(DriverError::Unsupported("a drag the page cancelled or did not accept"))));
 
     let dropped = tab.drag((10.0, 10.0), (20.0, 20.0), &[], Modifiers::NONE).await.unwrap();
     assert_eq!(dropped, DragOutcome::Dropped);

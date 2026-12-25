@@ -229,7 +229,12 @@ impl Relay {
             if attach.evict {
                 params["evict"] = true.into();
             }
-            self.ext_tab(tab, "debugger.attach", params).await?;
+            let attached = self.ext_tab(tab, "debugger.attach", params).await?;
+            // Only frames the extension says it removed count as a dismissal; an older extension that doesn't say
+            // (no `evicted`) counts as none, so an Escape still reaches the page.
+            if attach.evict && attached.get("evicted").and_then(Value::as_u64).is_some_and(|n| n > 0) {
+                browse_core::note_protected_ui_evicted(tab);
+            }
         }
         let enable_limit = if matches!(attach.kind, AttachKind::Fresh { .. }) { Some(FRESH_ENABLE_TIMEOUT) } else { limit };
         self.debugger(tab, None, "Page.enable", json!({}), enable_limit).await?;
@@ -260,6 +265,16 @@ impl Relay {
             self.debugger_best_effort(tab, None, "Page.navigate", json!({ "url": "about:blank" }));
             owner = Owner::User;
             options = TabOptions::default();
+        }
+        if is_reattached || already_attached {
+            // The extension may have kept its attachment (an "already attached" answer after a popup, or a worker
+            // restart), and Chrome doesn't announce the frames it already auto-attached there, so cross-origin
+            // iframes went missing. Turning auto-attach off detaches them; turning it on announces them again.
+            if let Err(RpcError::Timeout(message)) =
+                self.debugger(tab, None, "Target.setAutoAttach", json!({ "autoAttach": false, "waitForDebuggerOnStart": false }), limit).await
+            {
+                bail!(message);
+            }
         }
         self.debugger(tab, None, "Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true }), limit).await?;
         let keep_open = options.keep_open;
@@ -305,6 +320,7 @@ impl Relay {
             ext.reattaching = reattaching;
             ext.reattach_lock = reattach_lock;
             ext.reattach_epoch = reattach_epoch;
+            let attachment_epoch = st.next_epoch();
             st.tabs.insert(
                 tab,
                 Tab {
@@ -322,6 +338,8 @@ impl Relay {
                     warnings,
                     created_at,
                     crashed: false,
+                    attachment_epoch,
+                    nav_seq: 0,
                     main_frame: Some(target_id.clone()),
                     last_used: Instant::now(),
                     last_used_at: browse_core::time::now_iso(),
@@ -371,7 +389,13 @@ impl Relay {
         if let Some(known) = st.reconnect_owners.get(target_id).filter(|k| k.browser == link.key) {
             return Some(PriorTab::from_known(known.clone()));
         }
-        let held = st.restorable.get(target_id).filter(|r| reclaim_held && !r.lent && r.browser_key == link.key)?;
+        let held = st.restorable.get(target_id).filter(|r| r.browser_key == link.key && (r.lent || reclaim_held))?;
+        if held.lent {
+            // Still the user's tab: it only keeps the allowlist an agent narrowed it to (`tabs restrict`), so a relay
+            // restart doesn't let it load any site again while it stays lent.
+            let options = TabOptions { allowed_origins: held.options.allowed_origins.clone(), ..TabOptions::default() };
+            return Some(PriorTab { options, created_at: held.created_at.clone(), ..PriorTab::new(Owner::User) });
+        }
         Some(PriorTab {
             owner: Owner::Relay,
             options: held.options.clone(),
@@ -694,7 +718,7 @@ impl Relay {
                         if !url_allowed(&options, &url) {
                             self.debugger_best_effort(tab, None, "Page.navigate", json!({ "url": "about:blank" }));
                         } else if let Some(entry) = self.st().tabs.get_mut(&tab) {
-                            entry.url = url;
+                            entry.set_url(url);
                             entry.title = title;
                         }
                     }
@@ -860,7 +884,7 @@ impl Relay {
                         // An event during the query can set the stored URL (a title change, a history.replaceState)
                         // without it ever being checked, so it is a document too: check both when they differ.
                         if real_url(&current) && (entry.url == url || !real_url(&entry.url)) {
-                            entry.url = current.clone();
+                            entry.set_url(current.clone());
                         }
                         if real_url(&entry.url) {
                             documents.push(entry.url.clone());
@@ -1152,9 +1176,7 @@ impl Relay {
         if let Some((url, title)) = self.tab_pages(&[tab]).await.remove(&tab)
             && let Some(entry) = self.st().tabs.get_mut(&tab)
         {
-            if !url.is_empty() {
-                entry.url = url;
-            }
+            entry.set_url(url);
             entry.title = title;
         }
     }

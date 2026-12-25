@@ -339,7 +339,7 @@ return { __browsePrelude: function (host, configJson, stateJson) {
 
     async click(options = {}) {
       if (options.trial) return this.waitFor({ timeout: options.timeout })
-      return tool("click", this._target({ button: options.button, clickCount: options.clickCount, modifiers: options.modifiers, position: options.position, force: options.force, timeout: this._timeout(options) }))
+      return tool("click", this._target({ button: options.button, clickCount: options.clickCount, modifiers: options.modifiers, position: options.position, force: options.force, delay: options.delay, timeout: this._timeout(options) }))
     }
     dblclick(options = {}) { return this.click({ ...options, clickCount: 2 }) }
     tap(options) { return this.click(options) }
@@ -709,13 +709,15 @@ return { __browsePrelude: function (host, configJson, stateJson) {
     constructor(page) { pageOf.set(this, page) }
     press(key, options = {}) { return tool("press", pageOf.get(this)._args({ key })) }
     type(text, options = {}) { return tool("type", pageOf.get(this)._args({ text: String(text), delay: options.delay })) }
-    insertText(text) { return tool("type", pageOf.get(this)._args({ text: String(text) })) }
+    insertText(text) { return tool("type", pageOf.get(this)._args({ text: String(text), insert: true })) }
     down(key) { unsupported(`keyboard.down(${JSON.stringify(key)})`, 'press a combination instead: keyboard.press("Shift+ArrowDown")') }
     up(key) { unsupported(`keyboard.up(${JSON.stringify(key)})`, 'press a combination instead: keyboard.press("Shift+ArrowDown")') }
   }
+  // Playwright's click delay (ms between mousedown and mouseup) goes to click as is: it holds the press only with the
+  // Press and hold lab on and a single click, and is ignored otherwise, so scripts that pass it keep working.
   class Mouse {
     constructor(page) { pageOf.set(this, page) }
-    click(x, y, options = {}) { return tool("click", pageOf.get(this)._args({ x, y, button: options.button, clickCount: options.clickCount })) }
+    click(x, y, options = {}) { return tool("click", pageOf.get(this)._args({ x, y, button: options.button, clickCount: options.clickCount, delay: options.delay })) }
     dblclick(x, y, options = {}) { return this.click(x, y, { ...options, clickCount: 2 }) }
     move(x, y) { return tool("hover", pageOf.get(this)._args({ x, y })) }
     wheel(deltaX, deltaY) { return tool("scroll", pageOf.get(this)._args({ deltaX, deltaY })) }

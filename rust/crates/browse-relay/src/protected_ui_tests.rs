@@ -2,6 +2,7 @@
 //! passkey prompts, password-manager overlays, `press Escape`, mid-`fill`/`type` autofill, and `handoff`.
 
 use super::*;
+mod protected_ui_escape_tests;
 
 #[derive(Default)]
 struct ProtectedMock {
@@ -9,9 +10,9 @@ struct ProtectedMock {
     attach_refuse: Option<String>,
     /// Refusal returned by `Runtime.evaluate` / `Input.dispatchKeyEvent` when still attached (cleared on `evict: true`).
     command_refuse: Option<String>,
-    /// If true, the next `Runtime.callFunctionOn` fails once with `Detached while handling command.` and arms
+    /// How many of the next `Runtime.callFunctionOn` calls fail with `Detached while handling command.`, each arming
     /// `attach_refuse` until `evict: true` clears it (simulating an autofill popup opening mid-fill).
-    detach_on_next_call: bool,
+    detach_on_next_call: usize,
     /// If set, the next `Input.dispatchKeyEvent` fails once with this error and arms `attach_refuse`.
     detach_on_next_key: Option<String>,
     /// If set, `Page.navigate` fails once with this error (e.g. `NAVIGATE_DETACHED` + protected UI detail).
@@ -24,6 +25,8 @@ struct ProtectedMock {
     attach_gate: Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
     /// Optional one-shot gate that pauses `Runtime.evaluate` until released (to test mid-flight guard drop).
     eval_gate: Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
+    /// One-shot result returned by the next `debugger.attach` with `evict: true`.
+    evict_reply: Option<Value>,
     /// Number of `debugger.attach` calls with `evict: true`.
     evictions: usize,
     /// Number of `Input.dispatchKeyEvent` commands that reached Chrome.
@@ -36,11 +39,7 @@ struct ProtectedMock {
 
 type SharedMock = Arc<Mutex<ProtectedMock>>;
 
-async fn connected_protected(
-    profile: &str,
-    next_tab: i64,
-    mock: SharedMock,
-) -> (Harness, Arc<Seen>, mpsc::UnboundedSender<Value>) {
+async fn connected_protected(profile: &str, next_tab: i64, mock: SharedMock) -> (Harness, Arc<Seen>, mpsc::UnboundedSender<Value>) {
     let h = harness().await;
     let caps = ["tab-release", "tab-windows", "keep-open", "tab-pages"];
     let socket = pair_with_capabilities(h.handle.port(), &h.paths, profile, &caps).await;
@@ -112,10 +111,9 @@ async fn connected_protected(
                     let mut m = mock.lock().unwrap();
                     if evict {
                         m.evictions += 1;
-                        m.attach_refuse = None;
-                        m.command_refuse = None;
+                        let removed = m.attach_refuse.take().is_some() | m.command_refuse.take().is_some();
                         m.detached_until_attach = false;
-                        json!({})
+                        m.evict_reply.take().unwrap_or_else(|| json!({ "evicted": u64::from(removed) }))
                     } else if let Some(err) = m.attach_refuse.clone() {
                         let _ = replies.send(json!({ "id": id, "error": err }));
                         continue;
@@ -193,8 +191,8 @@ async fn connected_protected(
                         "Runtime.callFunctionOn" => {
                             let detach_now = {
                                 let mut m = mock.lock().unwrap();
-                                if m.detach_on_next_call {
-                                    m.detach_on_next_call = false;
+                                if m.detach_on_next_call > 0 {
+                                    m.detach_on_next_call -= 1;
                                     m.attach_refuse = Some("Cannot access a chrome-extension:// URL of different extension".into());
                                     true
                                 } else {
@@ -469,7 +467,7 @@ async fn press_escape_explicitly_evicts_while_other_keys_readonly_and_handoff_do
     relay.complete_handoff(tab, &hid);
     let _ = handoff.await;
 
-    // 4. Escape on an interactive, non-handoff tab authorizes debugger.attach { evict: true } and dispatches Escape.
+    // 4. Escape on an interactive, non-handoff tab evicts the popup and is spent on it, never reaching the page (#649).
     let esc = call_page_tool(&relay, "press", json!({ "tab": tab, "key": "Escape" })).await;
     assert!(!esc.is_error, "Escape should succeed after explicit eviction: {}", output_text(&esc));
     assert_eq!(mock.lock().unwrap().evictions, 1, "exactly one explicit eviction");
@@ -477,7 +475,7 @@ async fn press_escape_explicitly_evicts_while_other_keys_readonly_and_handoff_do
         seen.commands("debugger.attach").iter().any(|c| c["params"]["tabId"] == tab && c["params"]["evict"] == true),
         "expected debugger.attach with evict: true"
     );
-    assert!(!seen.cdp("Input.dispatchKeyEvent").is_empty(), "Escape key event dispatched");
+    assert!(seen.cdp("Input.dispatchKeyEvent").is_empty() && output_text(&esc).contains("dismissed"), "{}", output_text(&esc));
     assert!(
         relay
             .st()
@@ -539,7 +537,7 @@ async fn preexisting_prompt_blocks_fill_and_type_while_scoped_eviction_handles_m
     // 2. Task-local eviction stays active across setup_tab until the future exits.
     // 3. After the scope exits (before submit: true presses Enter), a passkey prompt on Enter is NOT evicted.
     browse_core::with_protected_ui_eviction(tab, async {
-        mock.lock().unwrap().detach_on_next_call = true;
+        mock.lock().unwrap().detach_on_next_call = 1;
         let err = cdp.send("Runtime.callFunctionOn", json!({}), None).await.unwrap_err();
         assert!(
             err.to_string().contains("was cut off when another extension's UI took the debugger"),
@@ -996,3 +994,5 @@ async fn stale_already_attached_retries_debugger_attach_cleanly() {
     assert_eq!(seen.commands("debugger.attach").len(), attaches_before + 2);
     cdp.send("Runtime.evaluate", json!({ "expression": "1" }), None).await.unwrap();
 }
+#[path = "protected_ui_reopen_tests.rs"]
+mod reopen;
