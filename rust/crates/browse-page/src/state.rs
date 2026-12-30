@@ -47,13 +47,42 @@ pub struct RefRegistry {
     /// The last outline a tool result carried as `page` (the Labs feature `pageInResults`), until a snapshot
     /// replaces `baseline`: the next `page` shows what changed since whichever of the two came last.
     pub page_last: Option<Baseline>,
+    /// The refs of `known_document`'s last complete snapshot and of the partial ones since (`within`, `find`,
+    /// `maxItems`, truncated), oldest first, with each element's `ref_identity`: a full snapshot after a partial one
+    /// gives the elements that one left out the refs they had, while a ref a complete snapshot dropped stays gone.
+    pub known: Vec<(String, String)>,
+    pub known_document: Option<(TabId, u64)>,
     pub next_ref: u64,
     pub frame_keys: HashMap<String, String>,
     pub next_frame_key: u64,
     pub aria: Option<AriaRefs>,
 }
 
+/// A safety limit on the refs partial snapshots add up; the oldest go first.
+const MAX_KNOWN_REFS: usize = 10_000;
+
 impl RefRegistry {
+    /// The refs earlier snapshots of this document handed out, as (ref, identity), oldest first.
+    pub fn known_refs(&self, tab: TabId, document: u64) -> &[(String, String)] {
+        if self.known_document == Some((tab, document)) { &self.known } else { &[] }
+    }
+
+    /// Records a snapshot's refs: a complete snapshot (or another document) replaces the known refs, a partial one
+    /// adds to them.
+    pub fn remember_known(&mut self, tab: TabId, document: u64, entries: &[RenderedEntry], complete: bool) {
+        if complete || self.known_document != Some((tab, document)) {
+            self.known.clear();
+            self.known_document = Some((tab, document));
+        }
+        let added: Vec<(String, String)> =
+            entries.iter().filter_map(|entry| Some((entry.ref_id.clone()?, crate::snapshot::ref_identity(entry)?))).collect();
+        let ids: std::collections::HashSet<&String> = added.iter().map(|(id, _)| id).collect();
+        self.known.retain(|(id, _)| !ids.contains(id));
+        self.known.extend(added);
+        let excess = self.known.len().saturating_sub(MAX_KNOWN_REFS);
+        self.known.drain(..excess);
+    }
+
     pub fn frame_key(&mut self, frame: &str) -> String {
         if let Some(key) = self.frame_keys.get(frame) {
             return key.clone();
@@ -109,6 +138,16 @@ impl PageTab {
 
     /// The tab's page model, attached on first use (and again when the driver attachment changed).
     pub async fn page(&self, ctx: &ToolContext) -> Result<Arc<TabPage>> {
+        self.page_with_eviction(ctx, None).await
+    }
+
+    /// Like [`Self::page`], using `eviction` for the initial attach probe and returning an eviction-scoped view while
+    /// always caching the plain, unscoped `TabPage` in `TabState`.
+    pub async fn page_with_eviction(
+        &self,
+        ctx: &ToolContext,
+        eviction: Option<&browse_core::EvictionBudget>,
+    ) -> Result<Arc<TabPage>> {
         let tab = self.tab;
         let driver = ctx.browser.tab_driver(tab).await?;
         let slot = {
@@ -129,16 +168,24 @@ impl PageTab {
         let page = slot
             .page
             .get_or_try_init(|| async {
-                let page = TabPage::attach(tab, slot.driver.clone()).await?;
-                if page.platform().is_none()
-                    && let Some(platform) = platform(&page).await
-                {
-                    page.set_platform(platform);
+                let page = TabPage::attach_with_eviction(tab, slot.driver.clone(), eviction).await?;
+                if page.platform().is_none() {
+                    let probe = match eviction {
+                        Some(budget) => page.with_eviction(budget.clone()),
+                        None => page.clone(),
+                    };
+                    if let Some(platform) = platform(&probe).await {
+                        page.set_platform(platform);
+                    }
                 }
                 Ok::<_, anyhow::Error>(page)
             })
             .await?;
-        Ok(page.clone())
+        let scoped = page.scoped();
+        Ok(match eviction {
+            Some(budget) => scoped.with_eviction(budget.clone()),
+            None => scoped,
+        })
     }
 }
 
@@ -163,7 +210,11 @@ mod tests {
             Ok(match method {
                 "Page.getFrameTree" => json!({ "frameTree": { "frame": { "id": "main", "url": "about:blank", "loaderId": "l1" } } }),
                 "Page.createIsolatedWorld" => json!({ "executionContextId": 7 }),
-                "Runtime.evaluate" => json!({ "result": { "type": "string", "value": "MacIntel" } }),
+                "Runtime.evaluate" => match self.sent.lock().unwrap().last().and_then(|(_, p)| p["expression"].as_str().map(str::to_string)).as_deref() {
+                    Some("navigator.platform") => json!({ "result": { "type": "string", "value": "MacIntel" } }),
+                    Some(id) => json!({ "result": { "type": "object", "objectId": id } }),
+                    None => json!({}),
+                },
                 _ => json!({}),
             })
         }
@@ -187,5 +238,73 @@ mod tests {
             .map(|(method, params)| format!("{method} {}", params["expression"].as_str().unwrap_or("")))
             .collect();
         assert_eq!(scripts, ["Runtime.evaluate navigator.platform"]);
+    }
+
+    #[tokio::test]
+    async fn concurrent_page_views_keep_transient_handles_separate_and_reap_dropped_ones() {
+        let cdp = Arc::new(BlankTab { sent: Mutex::new(Vec::new()), events: broadcast::channel(16).0 });
+        let ctx = ToolContext { browser: Arc::new(SingleTabBrowser::new(CdpTabDriver::new(cdp.clone()))), file_roots: Vec::new() };
+        let tab = PageTab { tab: 1, slot: Mutex::new(None), refs: Mutex::new(RefRegistry::default()) };
+        let first = tab.page(&ctx).await.unwrap();
+        let second = tab.page(&ctx).await.unwrap();
+        let realm = Realm { frame: FrameId::from(first.main_frame()), world: World::Isolated };
+        let opts = CallOptions { returns: Returns::Ref, await_promise: false, user_activation: false };
+        let make = |id: &'static str| {
+            let page = first.clone();
+            let realm = realm.clone();
+            async move {
+                match page.driver().evaluate(&realm, id, opts).await.unwrap().unwrap() {
+                    Evaluated::Object(handle) | Evaluated::Node(handle) => handle,
+                    other => panic!("expected remote handle, got {other:?}"),
+                }
+            }
+        };
+        let released = || -> Vec<String> {
+            cdp.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(method, _)| method == "Runtime.releaseObject")
+                .filter_map(|(_, params)| params["objectId"].as_str().map(str::to_string))
+                .collect()
+        };
+
+        first.track_transient(make("obj-1").await);
+        second.track_transient(make("obj-2").await);
+
+        // Finishing `second` must not release `first`'s live handle.
+        second.release().await;
+        assert_eq!(released(), ["obj-2"]);
+
+        // Dropping `first` without calling `release()` (e.g. cancellation) defers its handle to the next release.
+        drop(first);
+        second.release().await;
+        assert_eq!(released(), ["obj-2", "obj-1"]);
+    }
+
+    /// Refs a partial snapshot left out stay known, each once with its latest identity; a complete snapshot or
+    /// another document starts over, so a ref a complete snapshot dropped is never handed out again.
+    #[test]
+    fn known_refs_bridge_partial_snapshots_only() {
+        let entry = |id: &str, name: &str| crate::snapshot::RenderedEntry {
+            selector: Some(format!("#{name}")),
+            role: Some("button".into()),
+            identity_name: Some(name.into()),
+            ref_id: Some(id.into()),
+            ..Default::default()
+        };
+        let ids = |refs: &RefRegistry, document: u64| -> Vec<String> { refs.known_refs(1, document).iter().map(|(id, _)| id.clone()).collect() };
+        let mut refs = RefRegistry::default();
+        refs.remember_known(1, 1, &[entry("e1", "Apply"), entry("e2", "Archive"), entry("e3", "Delete")], true);
+        refs.remember_known(1, 1, &[entry("e1", "Apply")], false);
+        assert_eq!(ids(&refs, 1), ["e2", "e3", "e1"]);
+        // A complete snapshot without Archive drops e2: a later lookalike can't get it back.
+        refs.remember_known(1, 1, &[entry("e1", "Apply"), entry("e3", "Delete")], true);
+        assert_eq!(ids(&refs, 1), ["e1", "e3"]);
+        assert!(refs.known_refs(1, 1).iter().all(|(id, _)| id != "e2"));
+        assert!(refs.known_refs(1, 2).is_empty());
+        refs.remember_known(1, 2, &[entry("e4", "Apply")], false);
+        assert!(refs.known_refs(1, 1).is_empty());
+        assert_eq!(ids(&refs, 2), ["e4"]);
     }
 }

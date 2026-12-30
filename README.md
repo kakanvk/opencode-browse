@@ -272,7 +272,7 @@ extension from your browser to finish.
   with `keepOpen`, so it keeps them all open until an agent or you close them.
 - **Hand an agent one of your tabs** by clicking the toolbar button on it. The badge shows **ON**; click again to take
   it back. While an agent works the badge reads **RUN**, and **WAIT** when it needs you. The button always works: a
-  click while an agent runs takes the tab back. The browser's debugging bar (**Cancel**, or **OK** in some browsers)
+  click while an agent runs stops it and takes the tab back, and a tab an agent opened stays open as your own. The browser's debugging bar (**Cancel**, or **OK** in some browsers)
   disconnects browse from every tab; browse shows a notification when that happens, and clicking the browse button on a
   tab lends it again. Chrome's own pages, the Web Store included, can't be lent.
 - **Handoffs:** the page shows a small card with the site's origin. Do the human part, then click **Continue** on the
@@ -286,7 +286,8 @@ extension from your browser to finish.
   dismissed only a few times before browse stops and reports it, so you can take over. An `Escape` that dismisses such
   a popup isn't passed on to the page, so a form in the page's own dialog stays open. When a click itself opens such a
   popup (by focusing a field) before browse hears back, `click` says the page may already have the click, so the agent
-  checks the page instead of clicking again.
+  checks the page instead of clicking again. If such a popup interrupts `click` before the mouse press, browse clicks
+  again by itself; if it interrupts the press, `click` says the click didn't finish.
 - **Uploads.** Large files, or sites that reject copied files, work when the browser is on the same computer and the
   extension has "Allow access to file URLs" turned on in the browser's extensions page (browse → Details): that lets
   the extension read files on this computer, and browse only hands it files from its file roots. Otherwise browse
@@ -347,6 +348,11 @@ extension from your browser to finish.
   human-like `fill` types short Cyrillic and Greek input values key by key. Accented letters are still inserted text.
   **Shift+Enter for new lines**: `type` takes `shiftEnter: true`, which types each newline in `text` as Shift+Enter
   instead of Enter, so a multi-line message goes into a web chat or rich-text editor that sends on Enter as one draft.
+  **Copy setup prompt from the toolbar menu** adds **Copy agent setup prompt** to the menu you get by right-clicking the
+  browse button (Chromium): it copies the prompt from the setup guide, to paste into another agent on this computer,
+  and leaves the current tab alone. Turning it on makes your browser ask to let browse change what you copy and paste;
+  decline and it stays off. If copying fails, the setup guide opens with the prompt. It's turned on only on the
+  options page, not with `OPENCODE_BROWSER_LABS`.
   Labs features only work in browsers that have the Chromium browse extension. On a machine where opening the options
   page isn't practical (headless, Docker, systemd), `OPENCODE_BROWSER_LABS` on the relay turns them on instead.
 
@@ -380,8 +386,8 @@ reuses its row for another item (a list that shifts the remaining items up after
 its row, instead of acting on another item; take a new snapshot after an action that changes a list. A snapshot scoped with `within` (an iframe, a dialog)
 leaves the refs of the earlier snapshot of the page working. A selector that matches nothing on the page but does
 inside an iframe fails naming that iframe and how to reach into it. An `eval` in its default isolated world that fails
-on a global the page defined (`turnstile is not defined`, or reading a property of it) says so and suggests
-`world: "main"`.
+on a missing global (`turnstile is not defined`, or reading a property of it) suggests retrying with
+`world: "main"` if it is a page global, without probing the main world.
 
 Everything is a CLI too: `browse navigate https://example.com` prints the new tab's id, then `browse snapshot --tab
 <id>`, `browse click e12 --tab <id>`, `browse execute --file script.js`. `browse tools` lists them and `browse <tool>
@@ -395,7 +401,7 @@ Everything is a CLI too: `browse navigate https://example.com` prints the new ta
 </picture>
 
 The agent starts `browse mcp`, a small stdio proxy, which starts the relay on demand and forwards each call to it on
-`127.0.0.1:19988` (or the next free port from 19990–19997 when another program, or another user's browse on the same computer, holds it). The extension connects to
+`127.0.0.1:19988` (or the next free port from 19990–19997 when another program holds it). The extension connects to
 the relay over a WebSocket and runs its commands in your browser through `chrome.debugger`.
 
 - **The relay** (`browse serve`, in `rust/`) keeps agent tabs, handoffs, recordings and network captures, drives
@@ -417,7 +423,9 @@ the relay over a WebSocket and runs its commands in your browser through `chrome
 Permissions: `debugger`, `tabs`, `tabGroups`, `storage`, `alarms`, `scripting` (to add the handoff card only to tabs
 agents use), `webNavigation` (to keep popups agents open with their other tabs), `webRequest` (observe only: to see
 when a page an agent just opened has finished loading), `notifications` (to tell you an agent needs you while it
-records a tab), and access to all sites so agents can work wherever you ask. Nothing leaves your
+records a tab), and access to all sites so agents can work wherever you ask. Optional, asked for only
+when you turn on **Copy setup prompt from the toolbar menu** in Labs and given back when you turn it off:
+`contextMenus`, `offscreen` and `clipboardWrite`. Nothing leaves your
 computer except what your agent sends to its model provider; see the [privacy policy](store/privacy-policy.md).
 
 ## Security
@@ -486,7 +494,8 @@ variables:
 ## Troubleshooting
 
 - `browse status` shows the install, the agents browse is set up in, updates, the relay, the extension and agent tabs,
-  and says what to do when the extension is missing, unpaired, closed or out of date. A tab waiting on you is marked
+  and says what to do when the extension is missing, unpaired, closed or out of date, or when another program holds
+  the port pinned with `OPENCODE_BROWSER_PORT` (`--json` puts that in `relay.error`). A tab waiting on you is marked
   `waiting on you: <message>`, and `browse status --json` or `browse tabs` gives the message and when the handoff
   started (`handoff.message`, `handoff.startedAt`). Agents get the same from the `status` and `tabs` tools.
   `browse show <tab>` brings that tab to the front, as clicking browse's handoff notification does (with no tab, the
@@ -498,8 +507,8 @@ variables:
 - "The browser isn't answering" while the computer is very busy: raise `OPENCODE_BROWSER_EXTENSION_TIMEOUT_MS` and
   `OPENCODE_BROWSER_PING_TIMEOUT_MS`.
 - Logs: `~/.local/state/browse/logs/relay.log`.
-- Another program's server on port 19988, or another user's browse relay on the same computer: browse takes the next
-  free port from 19990–19997 and the extension finds it there. A port held by something that doesn't answer HTTP stops it; stop that program or set `OPENCODE_BROWSER_PORT`.
+- Another program's server on port 19988: browse takes the next free port from 19990–19997 and the extension finds it
+  there. A port held by something that doesn't answer HTTP stops it; stop that program or set `OPENCODE_BROWSER_PORT`.
 - The extension says it's not paired, or the relay refused it: run `browse install` again, or `browse pair` and enter
   the code in the extension's options.
 - An agent says browse was updated and its MCP server must restart: an MCP server started before an update to this
@@ -520,8 +529,8 @@ cd rust && cargo test --workspace && cargo run -p browse -- status
 A build from a checkout (`cargo run -p browse -- install`) is used in place and never updates itself. The extension in
 `dist/` keeps the manifest key, so it loads with the unpacked ID the relay trusts; run `browse pair` to pair it.
 [RELEASING.md](RELEASING.md) has the release flow (dev builds from every push to `dev`; stable releases only from the
-Release workflow in GitHub Actions), and [rust/PLAN.md](rust/PLAN.md) the layout of the Rust crates. `cli/` is the
-earlier TypeScript implementation, kept as a reference.
+Release workflow in GitHub Actions), and [rust/PLAN.md](rust/PLAN.md) the layout of the Rust crates. The retired
+TypeScript CLI (`cli/`) was removed and remains in git history.
 
 ## Contributing
 

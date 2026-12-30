@@ -2,23 +2,19 @@
 //! browse's folders and the relay port all temporary; browse's dedicated profile lives there too). Skipped when no
 //! Firefox is found; BROWSE_TEST_FIREFOX names one.
 
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use browse_core::testing::free_port;
 use browse_relay::firefox::{self, ProfileState};
 use browse_relay::paths::Paths;
 
 fn firefox_app() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("BROWSE_TEST_FIREFOX") {
+    if let Some(path) = std::env::var_os("BROWSE_TEST_FIREFOX") {
         return Some(PathBuf::from(path));
     }
     firefox::Discovery::system().app(firefox::AppKind::Firefox).map(|app| app.bundle.unwrap_or(app.exe))
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 fn wait_for(what: &str, profile: &Path, timeout: Duration, mut done: impl FnMut() -> bool) {
@@ -79,6 +75,7 @@ impl Drop for Guard {
 #[test]
 fn browse_firefox_connects_reports_disconnects_and_uninstalls_a_headless_firefox() {
     let Some(app) = firefox_app() else {
+        assert!(!browse_core::testing::browser_required("BROWSE_TEST_FIREFOX"), "no Firefox found (set BROWSE_TEST_FIREFOX)");
         eprintln!("no Firefox found; skipping");
         return;
     };

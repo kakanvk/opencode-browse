@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use browse_core::{TabOptions, Tool, ToolContext, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
 
-use crate::relay::{Owner, Relay};
+use crate::relay::{ChosenClaim, ChosenId, Owner, Relay, ReserveChosen};
 use crate::serve::RELAY;
 
 fn relay() -> anyhow::Result<Arc<Relay>> {
@@ -21,6 +21,12 @@ fn json_output(value: Value) -> ToolOutput {
 
 fn string(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// A `group` argument cleaned the way `tabs new` stores it, so a long or padded label still matches its tabs.
+/// A label that cleans to nothing becomes "", which matches no tab.
+fn group_arg(args: &Value) -> Option<String> {
+    string(args, "group").map(|g| crate::registry::clean_group(&g).unwrap_or_default())
 }
 
 fn object(properties: Value, required: &[&str]) -> Value {
@@ -57,7 +63,7 @@ impl Tool for TabsTool {
         properties.insert("idleMinutes".into(), json!({ "type": "number", "minimum": 0, "description": "close: only tabs no call used for this long. It narrows tab, tabs or group; it doesn't pick tabs on its own." }));
         ToolSpec {
             name: "tabs".into(),
-            description: "List, open or close tabs. Tabs are the handle every other tool takes as `tab`. `list` returns every agent tab and every tab the user lent (tab id, id when one was chosen, url, title, group, options, lent, lastUsed, busy, handoff, browser and window: the browser window it is in, to tell which tabs share one). `handoff` is there while a call in that tab waits on the user: it has the message shown to them and when it started (`startedAt`). An id or group from that list tells you which tabs you opened; use only those unless the user asks you to touch another. `new` opens a background tab (at `url`, else about:blank), waits for it to load and returns its `tab` id; `navigate` without `tab` does the same. Give it an `id` like `work-mail` to name the tab yourself: opening that id again returns the tab it already names, without navigating it, and the id lasts while the tab is open (a relay restart or extension reload keeps it; a browser restart loses it, and opening the id again is a fresh tab). Use it as `tab` in every tool. `keepOpen: true` keeps the tab until an agent or the user closes it, instead of idle cleanup. `close` needs explicit tabs: `tab`, `tabs` or a whole `group`; a lent tab is given back to the user instead of closed. Tabs open in the background and never take focus from the user; close the ones you opened when you're done.\n\n`restrict` narrows the sites an open tab may load, including a tab the user lent: pass `tab` and `allowedOrigins`. A tab without a list gets this one; a tab with a list only takes entries it already allows, never more. It is refused when the tab's current page is outside the new list, so setting it never moves the page. Afterwards every navigation in the tab is checked, the user's own included: a load outside the list is stopped, or sent to about:blank once it committed. The list lasts while the tab is open (a lent tab drops it when the user takes it back); tabs and popups it already opened keep theirs. Widening still means asking the user and opening a new tab with navigate.".into(),
+            description: "List, open or close tabs. Tabs are the handle every other tool takes as `tab`. `list` returns every agent tab and every tab the user lent (tab id, id when one was chosen, url, title, group, options, lent, lastUsed, busy, handoff, browser and window: the browser window it is in, to tell which tabs share one). `handoff` is there while a call in that tab waits on the user: it has `handoffId`, the message shown to them and when it started (`startedAt`). An id or group from that list tells you which tabs you opened; use only those unless the user asks you to touch another. `new` opens a background tab (at `url`, else about:blank), waits for it to load and returns its `tab` id; `navigate` without `tab` does the same. Give it an `id` like `work-mail` to name the tab yourself: opening that id again returns the tab it already names, without navigating it, and the id lasts while the tab is open (a relay restart or extension reload keeps it; a browser restart loses it, and opening the id again is a fresh tab). Use it as `tab` in every tool. `keepOpen: true` keeps the tab until an agent or the user closes it, instead of idle cleanup. `close` needs explicit tabs: `tab`, `tabs` or a whole `group`; a lent tab is given back to the user instead of closed. Tabs open in the background and never take focus from the user; close the ones you opened when you're done.\n\n`restrict` narrows the sites an open tab may load, including a tab the user lent: pass `tab` and `allowedOrigins`. A tab without a list gets this one; a tab with a list only takes entries it already allows, never more. It is refused when the tab's current page is outside the new list, so setting it never moves the page. Afterwards every navigation in the tab is checked, the user's own included: a load outside the list is stopped, or sent to about:blank once it committed. The list lasts while the tab is open (a lent tab drops it when the user takes it back); tabs and popups it already opened keep theirs. Widening still means asking the user and opening a new tab with navigate.".into(),
             input_schema: object(Value::Object(properties), &[]),
             output_schema: Some(browse_core::output_schema(json!({ "tabs": { "type": "array", "description": "list: your tabs and the ones the user lent" }, "tab": { "type": "integer", "description": "new: the tab id" }, "browser": { "type": "string", "description": "new: the browser id" }, "url": { "type": "string" }, "title": { "type": "string" }, "window": { "type": "integer", "description": "the browser window the tab is in" }, "existed": { "type": "boolean" }, "closed": { "type": "array" } }), &[])),
         }
@@ -68,9 +74,29 @@ impl Tool for TabsTool {
         let action = string(&args, "action").unwrap_or_else(|| "list".into());
         match action.as_str() {
             "list" => {
-                refresh_titles(&relay).await;
-                let group = string(&args, "group");
-                let tabs: Vec<_> = relay.tab_infos().into_iter().filter(|t| group.is_none() || t.options.group == group).collect();
+                let browser = string(&args, "browser");
+                relay.await_tabs_list(browser.as_deref()).await;
+                let selected = match browser.as_deref() {
+                    Some(name) => {
+                        let Some(target) = relay.st().browser_by_name(name) else {
+                            return Ok(json_output(json!({ "tabs": [] })));
+                        };
+                        Some(match target {
+                            crate::browser::BrowserRef::Extension(link) => (link.key.clone(), link.id.clone()),
+                            crate::browser::BrowserRef::Direct(driver) => (driver.key.clone(), driver.id.clone()),
+                        })
+                    }
+                    None => None,
+                };
+                let browser_key = selected.as_ref().map(|(key, _)| key.as_str());
+                let browser_id = selected.as_ref().map(|(_, id)| id.as_str());
+                refresh_titles(&relay, browser_key).await;
+                let group = group_arg(&args);
+                let tabs: Vec<_> = relay
+                    .tab_infos()
+                    .into_iter()
+                    .filter(|t| (group.is_none() || t.options.group == group) && (browser_id.is_none() || t.options.browser.as_deref() == browser_id))
+                    .collect();
                 let windows = relay.tab_windows(&tabs.iter().map(|t| t.tab).collect::<Vec<_>>()).await;
                 let tabs = tabs
                     .into_iter()
@@ -88,53 +114,66 @@ impl Tool for TabsTool {
             "new" => {
                 let chosen = chosen_id(&args)?;
                 let options = TabOptions::from_args(&args)?;
+                let mut reservation = None;
                 if let Some(id) = &chosen {
-                    let existing = relay.st().tab_by_chosen(id);
-                    if let Some(tab) = existing {
-                        let changed = args.get("keepOpen").is_some_and(|v| !v.is_null()) && relay.set_keep_open(tab, options.keep_open);
-                        if changed {
-                            // The call touched the tab: a warning from changing keepOpen comes back in its result.
-                            relay.note_call_tab(tab);
+                    relay.await_chosen_tab(id).await;
+                    let outcome = relay.st().tabs.reserve_chosen(id);
+                    match outcome {
+                        ReserveChosen::Live(tab) => {
+                            let changed = args.get("keepOpen").is_some_and(|v| !v.is_null()) && relay.set_keep_open(tab, options.keep_open);
+                            if changed {
+                                // The call touched the tab: a warning from changing keepOpen comes back in its result.
+                                relay.note_call_tab(tab);
+                            }
+                            let st = relay.st();
+                            let info = relay.tab_info(&st, tab).context("The tab went away")?;
+                            let mut value = serde_json::to_value(info)?;
+                            value["existed"] = true.into();
+                            let note = if changed {
+                                format!("Tab {id} already existed, so browse didn't navigate it; keepOpen is now {}.", if options.keep_open { "on" } else { "off" })
+                            } else {
+                                format!("Tab {id} already existed, so browse didn't navigate it.")
+                            };
+                            value["note"] = note.into();
+                            return Ok(json_output(value));
                         }
-                        let st = relay.st();
-                        let info = relay.tab_info(&st, tab).context("The tab went away")?;
-                        let mut value = serde_json::to_value(info)?;
-                        value["existed"] = true.into();
-                        let note = if changed {
-                            format!("Tab {id} already existed, so browse didn't navigate it; keepOpen is now {}.", if options.keep_open { "on" } else { "off" })
-                        } else {
-                            format!("Tab {id} already existed, so browse didn't navigate it.")
-                        };
-                        value["note"] = note.into();
-                        return Ok(json_output(value));
-                    }
-                    if relay.st().away_tab_by_chosen(id).is_some() {
-                        bail!("`{id}` is in a browser that isn't connected right now. Open that browser and try again; browse gives the tab back when it reconnects.");
-                    }
-                    if !relay.st().reserve_chosen(id) {
-                        bail!("{id} is being opened by another call. Try again in a moment.");
+                        ReserveChosen::Away(_) => {
+                            bail!("`{id}` is in a browser that isn't connected right now. Open that browser and try again; browse gives the tab back when it reconnects.");
+                        }
+                        ReserveChosen::Busy => {
+                            bail!("{id} is being opened by another call. Try again in a moment.");
+                        }
+                        ReserveChosen::Reserved(token) => {
+                            reservation = Some(ChosenClaim { id: id.clone(), token });
+                        }
                     }
                 }
                 struct ChosenGuard<'a> {
                     relay: &'a Relay,
-                    chosen: Option<String>,
+                    chosen: Option<ChosenClaim>,
                 }
                 impl Drop for ChosenGuard<'_> {
                     fn drop(&mut self) {
-                        if let Some(id) = self.chosen.take() {
-                            self.relay.st().release_chosen(&id);
+                        if let Some(claim) = self.chosen.take() {
+                            self.relay.st().tabs.release_chosen(&claim.id, claim.token);
                         }
                     }
                 }
-                let chosen_guard = ChosenGuard { relay: &relay, chosen: chosen.clone() };
-                let opened = relay.create_tab(string(&args, "url").as_deref(), &options, None, chosen.as_deref()).await;
+                let claim = reservation.clone().map(ChosenId::Reserved);
+                let chosen_guard = ChosenGuard { relay: &relay, chosen: reservation };
+                let opened = relay.create_tab_reserved(string(&args, "url").as_deref(), &options, None, claim).await;
                 drop(chosen_guard);
                 let tab = opened?;
-                relay.note_call_tab(tab);
                 let info = {
                     let st = relay.st();
                     relay.tab_info(&st, tab).context("The tab went away")?
                 };
+                if let Some(id) = &chosen
+                    && info.chosen.as_deref() != Some(id.as_str())
+                {
+                    return Err(crate::relay::chosen_lost_error(id));
+                }
+                relay.note_call_tab(tab);
                 let mut value = serde_json::to_value(info)?;
                 if let Some(window) = relay.tab_windows(&[tab]).await.get(&tab) {
                     value["window"] = (*window).into();
@@ -150,20 +189,20 @@ impl Tool for TabsTool {
 }
 
 /// The Labs feature `tabs restrict` belongs to (`crate::settings::LAB_ACTIONS`).
-const RESTRICT_LAB: &str = "restrictTabs";
+const RESTRICT_LAB: &str = browse_core::features_gen::LAB_RESTRICT_TABS;
 const RESTRICT_OFF: &str = "Narrowing an open tab's allowed sites is a browse Labs feature and it's off in this browser. The user can turn on \"Narrow an open tab's sites\" under labs on the browse extension's options page.";
 
 /// `tabs restrict`: gives an open tab a narrower allowlist (or a first one), never a wider one, and only when the
 /// page it shows now stays allowed.
 async fn restrict_tab(relay: &Arc<Relay>, ctx: &ToolContext, args: &Value) -> anyhow::Result<ToolOutput> {
     let Some(raw) = args.get("tab").filter(|v| !v.is_null()) else { bail!("restrict needs the tab to narrow: pass tab") };
-    let tab = picked_tab(relay, raw)?;
+    let tab = picked_tab(relay, raw).await?;
     relay.await_tab(tab).await;
     relay.usable_tab(tab)?;
     let (target_id, direct, attachment_epoch, nav_seq, current) = {
         let st = relay.st();
         let entry = st.tabs.get(&tab).context("The tab went away")?;
-        (entry.target_id.clone(), entry.is_direct(), entry.attachment_epoch, entry.nav_seq, entry.options.clone())
+        (entry.target_id().to_string(), entry.is_direct(), entry.attachment_epoch, entry.nav_seq, entry.options.clone())
     };
     if !ctx.browser.lab_enabled(tab, RESTRICT_LAB).await {
         bail!("{RESTRICT_OFF}");
@@ -180,9 +219,10 @@ async fn restrict_tab(relay: &Arc<Relay>, ctx: &ToolContext, args: &Value) -> an
         .with_context(|| format!("browse didn't narrow tab {tab}: could not verify the tab's current URL. Try again."))?;
     let info = {
         let mut st = relay.st();
+        let changed_phase = st.tabs.is_closing(tab) || st.tabs.is_crashed(tab);
         let entry = st.tabs.get_mut(&tab).context("The tab went away")?;
         // A reconnect can restore the very same tab, and a navigation can return to the same URL.
-        if entry.closing || entry.crashed || entry.target_id != target_id || entry.attachment_epoch != attachment_epoch || entry.nav_seq != nav_seq {
+        if changed_phase || entry.target_id() != target_id || entry.attachment_epoch != attachment_epoch || entry.nav_seq != nav_seq {
             bail!("Tab {tab} changed while browse checked it. Try again.");
         }
         if entry.options.allowed_origins != current.allowed_origins {
@@ -223,9 +263,15 @@ pub(crate) async fn fresh_tab_page(relay: &Relay, tab: i64, direct: bool, target
 }
 
 /// Brings the tabs' URLs and titles up to date from the browser, briefly.
-async fn refresh_titles(relay: &Arc<Relay>) {
-    crate::drivers::refresh_direct_titles(relay).await;
-    let tabs: Vec<i64> = relay.st().tabs.values().filter(|t| !t.is_direct()).map(|t| t.id).collect();
+async fn refresh_titles(relay: &Arc<Relay>, browser_key: Option<&str>) {
+    crate::drivers::refresh_direct_titles(relay, browser_key).await;
+    let tabs: Vec<i64> = relay
+        .st()
+        .tabs
+        .values()
+        .filter(|t| !t.is_direct() && browser_key.is_none_or(|key| t.link_key() == key))
+        .map(|t| t.id())
+        .collect();
     let lookups = tabs.into_iter().map(|tab| async move { (tab, relay.debugger(tab, None, "Target.getTargetInfo", json!({}), Some(Duration::from_secs(2))).await) });
     let mut unanswered = Vec::new();
     for (tab, result) in futures_util::future::join_all(lookups).await {
@@ -257,28 +303,31 @@ async fn refresh_titles(relay: &Arc<Relay>) {
 }
 
 /// A `tab` or `tabs` entry: the numeric id (possibly sent as a digit string), or a chosen id like `work-mail`.
-fn picked_tab(relay: &Arc<Relay>, value: &Value) -> anyhow::Result<i64> {
+async fn picked_tab(relay: &Arc<Relay>, value: &Value) -> anyhow::Result<i64> {
     match browse_core::tab_argument(value)? {
         browse_core::TabArg::Id(tab) => Ok(tab),
-        browse_core::TabArg::Chosen(chosen) => relay.resolve_chosen_tab(&chosen),
+        browse_core::TabArg::Chosen(chosen) => {
+            relay.await_chosen_tab(&chosen).await;
+            relay.resolve_chosen_tab(&chosen)
+        }
     }
 }
 
 async fn close_tabs(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<ToolOutput> {
     let mut picked: Vec<i64> = Vec::new();
     if let Some(tab) = args.get("tab").filter(|v| !v.is_null()) {
-        picked.push(picked_tab(relay, tab)?);
+        picked.push(picked_tab(relay, tab).await?);
     }
     match args.get("tabs") {
         None | Some(Value::Null) => {}
         Some(Value::Array(list)) => {
             for tab in list.iter().filter(|v| !v.is_null()) {
-                picked.push(picked_tab(relay, tab)?);
+                picked.push(picked_tab(relay, tab).await?);
             }
         }
         Some(other) => bail!("tabs must be an array of tab ids, not {other}"),
     }
-    let group = string(args, "group");
+    let group = group_arg(args);
     let idle = match args.get("idleMinutes") {
         None | Some(Value::Null) => None,
         Some(value) => Some(value.as_f64().filter(|m| m.is_finite() && *m >= 0.0).with_context(|| format!("idleMinutes must be a number of minutes, 0 or more; got {value}"))?),
@@ -290,39 +339,26 @@ async fn close_tabs(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<ToolOutp
     {
         let mut st = relay.st();
         if let Some(group) = &group {
-            let mut members: Vec<i64> = st.tabs.values().filter(|t| t.owner == Owner::Relay && t.options.group.as_ref() == Some(group)).map(|t| t.id).collect();
+            let mut members: Vec<i64> = st.tabs.values().filter(|t| t.owner == Owner::Relay && t.options.group.as_ref() == Some(group)).map(|t| t.id()).collect();
             members.sort();
             picked.extend(members);
-            // Tabs of the group whose browser is away close when it comes back.
-            let away: Vec<(String, String, i64)> = st
-                .reconnect_owners
-                .iter()
-                .filter(|(_, k)| k.owner == Owner::Relay && k.options.group.as_ref() == Some(group))
-                .map(|(target, k)| (target.clone(), k.browser.clone(), k.tab))
-                .chain(
-                    st.restorable
-                        .iter()
-                        .filter(|(_, r)| r.options.group.as_ref() == Some(group))
-                        .map(|(target, r)| (target.clone(), r.browser_key.clone(), r.tab)),
-                )
-                .collect();
-            for (target, browser, tab) in away {
-                st.reconnect_owners.remove(&target);
-                st.restorable.remove(&target);
-                st.tombstones.insert(target, browser);
-                forgotten.push(tab);
+            // Tabs of the group whose browser is away close when it comes back. Skip them when narrowing by
+            // idleMinutes because an away tab's idle duration is unknown (and keep_open tabs must be spared).
+            if idle.is_none() {
+                forgotten.extend(st.tabs.tombstone_away_group(group));
             }
         }
         if let Some(minutes) = idle {
             let limit = Duration::from_secs_f64(minutes * 60.0);
             picked.retain(|tab| {
-                st.tabs.get(tab).is_some_and(|t| !t.options.keep_open && t.last_used.elapsed() >= limit) && st.handoff_for_tab(*tab).is_none() && !st.tab_work_busy(*tab)
+                st.tabs.get(tab).is_some_and(|t| !t.options.keep_open && t.last_used.elapsed() >= limit) && !st.tabs.has_handoff(*tab) && !st.tab_work_busy(*tab)
             });
         }
     }
     picked.dedup();
     if !forgotten.is_empty() {
         relay.schedule_persist();
+        relay.browsers_changed();
     }
     let (mut closed, mut released, mut failed) = (forgotten, Vec::new(), Vec::new());
     for tab in picked {
@@ -384,30 +420,85 @@ async fn handoff_tab(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<i64> {
     Ok(tab)
 }
 
+enum HandoffCall {
+    Start { message: String, timeout: Duration, wait: bool },
+    Cancel { handoff_id: Option<String> },
+}
+
+impl HandoffCall {
+    fn parse(args: &Value) -> anyhow::Result<Self> {
+        let action = match args.get("action") {
+            None => "start",
+            Some(Value::String(action)) => action.as_str(),
+            Some(other) => bail!("action must be \"start\" or \"cancel\"; got {other}"),
+        };
+        let handoff_id = match args.get("handoffId") {
+            None => None,
+            Some(Value::String(raw)) => {
+                let id = raw.trim();
+                if id.is_empty() {
+                    bail!("handoffId must be a non-empty string");
+                }
+                Some(id.to_string())
+            }
+            Some(other) => bail!("handoffId must be a string; got {other}"),
+        };
+        match action {
+            "start" => {
+                if handoff_id.is_some() {
+                    bail!("handoffId is only valid with action \"cancel\"");
+                }
+                let message = string(args, "message").context("message is required")?;
+                let wait = match args.get("wait") {
+                    None | Some(Value::Null) => true,
+                    Some(Value::Bool(value)) => *value,
+                    Some(other) => bail!("wait must be a boolean; got {other}"),
+                };
+                let default_timeout = if wait {
+                    crate::presentation::DEFAULT_HANDOFF_TIMEOUT
+                } else {
+                    crate::presentation::DEFAULT_ASYNC_HANDOFF_TIMEOUT
+                };
+                let timeout = handoff_timeout_with_default(args, default_timeout)?;
+                Ok(Self::Start { message, timeout, wait })
+            }
+            "cancel" => Ok(Self::Cancel { handoff_id }),
+            other => bail!("action must be \"start\" or \"cancel\"; got {other:?}"),
+        }
+    }
+}
+
 struct HandoffTool;
 
 #[async_trait]
 impl Tool for HandoffTool {
     fn spec(&self) -> ToolSpec {
-        let mut schema = handoff_schema("What the user should do, in one or two plain sentences, e.g. \"Sign in to GitHub, then click Continue.\"");
-        if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-            properties.insert(
-                "wait".into(),
-                json!({
+        let schema = object(
+            json!({
+                "action": { "type": "string", "enum": ["start", "cancel"], "description": "What to do. Defaults to start." },
+                "tab": browse_core::tab_schema(),
+                "message": { "type": "string", "description": "start: What the user should do, in one or two plain sentences, e.g. \"Sign in to GitHub, then click Continue.\"" },
+                "timeoutSeconds": { "type": "integer", "minimum": 1, "description": "start: How long to wait for the user. Defaults to 600." },
+                "wait": {
                     "type": "boolean",
-                    "description": "Wait until the user finishes (default true). Pass false to return immediately with handoffId and listen for the handoff.finished MCP event (default timeout 900s).",
-                }),
-            );
-        }
+                    "description": "start: Wait until the user finishes (default true). Pass false to return immediately with handoffId and listen for the handoff.finished MCP event (default timeout 900s).",
+                },
+                "handoffId": {
+                    "type": "string",
+                    "description": "cancel: only cancel this handoff (from handoff or tabs); errors if a different handoff is waiting.",
+                },
+            }),
+            &["tab"],
+        );
         ToolSpec {
             name: "handoff".into(),
-            description: "Ask the user to do something in a tab only a person can do (a login or 2FA you have no credentials or codes for, a passkey, a payment confirmation, or a captcha you couldn't clear) and wait until they finish. The tab shows a card with your message and a Continue button (the browse toolbar button also continues). Returns `outcome`: continued, timeout, closed (the tab went away) or cancelled. For a captcha, try solving it first before handing off. Re-read the page afterwards: it has probably changed.".into(),
+            description: "Ask the user to do something in a tab only a person can do (a login or 2FA you have no credentials or codes for, a passkey, a payment confirmation, or a captcha you couldn't clear) and wait until they finish. The tab shows a card with your message and a Continue button (the browse toolbar button also continues). Returns `outcome`: continued, timeout, closed (the tab went away) or cancelled. For a captcha, try solving it first before handing off. Re-read the page afterwards: it has probably changed. Pass `action: \"cancel\"` to withdraw a waiting handoff: it removes the card, leaves the page untouched, unlocks input, and emits `outcome: \"cancelled\"` (never `\"continued\"` — only the user's real click returns `\"continued\"`), returning `\"none\"` when nothing is waiting or the winning outcome if `handoffId` already finished.".into(),
             input_schema: schema,
             output_schema: Some(browse_core::output_schema(
                 json!({
-                    "outcome": { "type": "string", "description": "continued, timeout, closed, cancelled, or waiting (when wait is false)" },
+                    "outcome": { "type": "string", "description": "continued, timeout, closed, cancelled, waiting (when wait is false), or none (when cancel finds nothing waiting)" },
                     "tab": { "type": "integer", "description": "The tab id the handoff ran in" },
-                    "handoffId": { "type": "string", "description": "Set when wait is false; pass to the handoff.finished event stream" },
+                    "handoffId": { "type": "string", "description": "Set when wait is false (pass to the handoff.finished event stream) or when cancel matches a waiting or finished handoff" },
                     "cursor": { "type": "string", "description": "Set when wait is false; starting cursor for the handoff.finished event stream" },
                 }),
                 &["outcome"],
@@ -417,31 +508,39 @@ impl Tool for HandoffTool {
 
     async fn call(&self, _ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
         let relay = relay()?;
-        let message = string(&args, "message").context("message is required")?;
-        let wait = match args.get("wait") {
-            None | Some(Value::Null) => true,
-            Some(Value::Bool(value)) => *value,
-            Some(other) => bail!("wait must be a boolean; got {other}"),
-        };
-        let default_timeout = if wait {
-            crate::presentation::DEFAULT_HANDOFF_TIMEOUT
-        } else {
-            crate::presentation::DEFAULT_ASYNC_HANDOFF_TIMEOUT
-        };
-        let timeout = handoff_timeout_with_default(&args, default_timeout)?;
-        let tab = handoff_tab(&relay, &args).await?;
-        if !wait {
-            let started = relay.start_handoff(tab, &message, timeout, None).await?;
-            return Ok(json_output(json!({
-                "outcome": "waiting",
-                "handoffId": started.id,
-                "tab": tab,
-                "cursor": started.cursor,
-            })));
+        match HandoffCall::parse(&args)? {
+            HandoffCall::Start { message, timeout, wait } => {
+                let tab = handoff_tab(&relay, &args).await?;
+                if !wait {
+                    let started = relay.start_handoff(tab, &message, timeout, None).await?;
+                    return Ok(json_output(json!({
+                        "outcome": "waiting",
+                        "handoffId": started.id,
+                        "tab": tab,
+                        "cursor": started.cursor,
+                    })));
+                }
+                let result = relay.run_handoff(tab, &message, timeout).await?;
+                let output = json!({ "outcome": result.outcome, "tab": tab });
+                Ok(if result.outcome == "continued" { json_output(output) } else { ToolOutput { is_error: true, ..json_output(output) } })
+            }
+            HandoffCall::Cancel { handoff_id } => {
+                let tab = browse_core::require_tab(&args)?;
+                relay.note_call_tab(tab);
+                let output = match relay.cancel_handoff(tab, handoff_id.as_deref()).await? {
+                    crate::presentation::CancelHandoff::Cancelled { id, outcome } => {
+                        json!({ "outcome": outcome, "tab": tab, "handoffId": id })
+                    }
+                    crate::presentation::CancelHandoff::AlreadyFinished { id, outcome } => {
+                        json!({ "outcome": outcome, "tab": tab, "handoffId": id })
+                    }
+                    crate::presentation::CancelHandoff::NoneWaiting => {
+                        json!({ "outcome": "none", "tab": tab })
+                    }
+                };
+                Ok(json_output(output))
+            }
         }
-        let result = relay.run_handoff(tab, &message, timeout).await?;
-        let output = json!({ "outcome": result.outcome, "tab": tab });
-        Ok(if result.outcome == "continued" { json_output(output) } else { ToolOutput { is_error: true, ..json_output(output) } })
     }
 }
 
@@ -585,4 +684,130 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(DemonstrateTool),
         Arc::new(SettingsTool),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Paths;
+    use crate::registry::PersistedTab;
+    use crate::relay::{KnownOwner, RelayConfig};
+    use browse_core::{Content, TabState};
+
+    #[test]
+    fn group_arg_matches_the_stored_label() {
+        let long = "Compare the refund policies of the three airlines for the March trip";
+        let stored = crate::registry::clean_group(long);
+        assert_eq!(group_arg(&json!({ "group": long })), stored);
+        assert_eq!(group_arg(&json!({ "group": "  orw-x \n" })).as_deref(), Some("orw-x"));
+        assert_eq!(group_arg(&json!({ "group": "\u{7}" })).as_deref(), Some(""));
+        assert_eq!(group_arg(&json!({})), None);
+    }
+
+    fn output_json(output: &ToolOutput) -> Value {
+        let text = output
+            .content
+            .iter()
+            .filter_map(|c| match c {
+                Content::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
+        serde_json::from_str(&text).expect("json tool output")
+    }
+
+    #[tokio::test]
+    async fn close_tabs_group_spares_lent_and_idle_away_tabs() {
+        let paths = Paths::rooted(std::env::temp_dir().join(format!("browse-close-away-{}", browse_core::rand::random_hex(6))));
+        let relay = Relay::new(RelayConfig {
+            paths: paths.clone(),
+            configured_port: 0,
+            port: 0,
+            host: "127.0.0.1".into(),
+            version: "0".into(),
+            build_id: String::new(),
+            auto_update: None,
+            firefox: None,
+            installed: None,
+            profile_names: None,
+        })
+        .unwrap();
+
+        let grp = |keep_open: bool| TabOptions { group: Some("g".into()), keep_open, ..TabOptions::default() };
+        {
+            let mut st = relay.st();
+            assert!(st.tabs.insert_reconnect(
+                "T1".into(),
+                KnownOwner {
+                    tab: 1,
+                    owner: Owner::Relay,
+                    browser: "b1".into(),
+                    options: grp(false),
+                    opener: None,
+                    state: Arc::new(TabState::default()),
+                    created_at: String::new(),
+                    chosen: None,
+                },
+            ));
+            assert!(st.tabs.insert_reconnect(
+                "T2".into(),
+                KnownOwner {
+                    tab: 2,
+                    owner: Owner::Relay,
+                    browser: "b1".into(),
+                    options: grp(true),
+                    opener: None,
+                    state: Arc::new(TabState::default()),
+                    created_at: String::new(),
+                    chosen: None,
+                },
+            ));
+            assert!(st.tabs.insert_restorable(PersistedTab {
+                tab: 3,
+                local_tab: Some(3),
+                target_id: "T3".into(),
+                browser_key: "b1".into(),
+                opener: None,
+                options: grp(false),
+                created_at: String::new(),
+                chosen: None,
+                lent: false,
+            }));
+            assert!(st.tabs.insert_restorable(PersistedTab {
+                tab: 4,
+                local_tab: Some(4),
+                target_id: "T4".into(),
+                browser_key: "b1".into(),
+                opener: None,
+                options: grp(false),
+                created_at: String::new(),
+                chosen: None,
+                lent: true,
+            }));
+        }
+
+        // With idleMinutes, away tabs (including keep_open) are spared because their idle duration is unknown.
+        let idle_out = close_tabs(&relay, &json!({ "group": "g", "idleMinutes": 60 })).await.unwrap();
+        assert!(!idle_out.is_error);
+        assert_eq!(output_json(&idle_out)["closed"], json!([]));
+        {
+            let st = relay.st();
+            for (tab, target) in [(1, "T1"), (2, "T2"), (3, "T3"), (4, "T4")] {
+                assert!(st.tabs.is_away(tab) && !st.tabs.is_tombstoned("b1", target));
+            }
+        }
+
+        // Without idleMinutes, relay-owned away tabs are tombstoned while the lent restorable tab is spared.
+        let out = close_tabs(&relay, &json!({ "group": "g" })).await.unwrap();
+        assert!(!out.is_error);
+        assert_eq!(output_json(&out)["closed"], json!([1, 2, 3]));
+        {
+            let st = relay.st();
+            for target in ["T1", "T2", "T3"] {
+                assert!(st.tabs.is_tombstoned("b1", target), "{target} should be tombstoned");
+            }
+            assert!(st.tabs.is_away(4) && !st.tabs.is_tombstoned("b1", "T4"), "lent restorable tab must be spared");
+        }
+        let _ = std::fs::remove_dir_all(&paths.data);
+    }
 }

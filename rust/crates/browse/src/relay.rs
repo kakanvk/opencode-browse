@@ -44,28 +44,8 @@ pub(crate) fn answer_at(endpoint: &str, timeout: Duration) -> Result<Answer, htt
 /// the relay it verified.
 pub(crate) fn probe_endpoint() -> (String, Probe) {
     let endpoint = relay_api::endpoint();
-    let probe = match probe_at(&endpoint) {
-        // Another OS user's relay on the default port answers /version like ours but turns this install's token away:
-        // it can't serve us, so it counts as another program's and an unpinned relay starts on a fallback port.
-        Probe::Running(version) if !crate::legacy::is_legacy(&version) && !recorded(&version) && refuses_token(&endpoint) => Probe::Foreign(format!(
-            "port {} is in use by another user's browse relay, so this one can't use it. Pick another port for browse with OPENCODE_BROWSER_PORT (set it where your agent starts, then restart the agent)",
-            endpoint.rsplit(':').next().unwrap_or("")
-        )),
-        probe => probe,
-    };
+    let probe = probe_at(&endpoint);
     (endpoint, probe)
-}
-
-/// Whether `version` is the relay this install's relay.json records: it is ours without asking.
-fn recorded(version: &Value) -> bool {
-    browse_relay::port::read_relay_state(&relay_api::paths(), browse_relay::port::configured_port()).is_some_and(|state| version["instanceId"] == state.instance_id.as_str())
-}
-
-/// Whether the relay at `endpoint` turns this install's token away (browse_relay::port::refuses_token).
-fn refuses_token(endpoint: &str) -> bool {
-    let Some(token) = relay_api::token() else { return false };
-    let auth = format!("Bearer {token}");
-    matches!(http::request(endpoint, "GET", "/instructions", &[("Authorization", auth.as_str())], None, Some(Duration::from_secs(5))), Ok(response) if browse_relay::port::refuses(response.status, &response.body))
 }
 
 pub fn probe() -> Probe {
@@ -84,6 +64,15 @@ pub fn probe_at(endpoint: &str) -> Probe {
             "port {} is in use by another program, so the browse relay can't start there. Stop that program, or pick another port for browse with OPENCODE_BROWSER_PORT (set it where your agent starts, then restart the agent)",
             endpoint.rsplit(':').next().unwrap_or("")
         )),
+    }
+}
+
+/// Why no relay can start, when another program holds a pinned port: `ensure` fails with this message, and an
+/// unpinned relay would take a fallback port instead.
+pub fn blocked(probe: &Probe) -> Option<&str> {
+    match probe {
+        Probe::Foreign(message) if browse_relay::port::pinned() => Some(message),
+        _ => None,
     }
 }
 
@@ -350,12 +339,16 @@ fn detach_flags(command: &mut Command, breakaway: bool) {
 }
 
 fn send(method: &str, path: &str, extra: &[(&str, &str)], body: Option<&[u8]>, timeout: Option<Duration>) -> Result<http::Response, http::Error> {
+    send_at(&relay_api::endpoint(), method, path, extra, body, timeout)
+}
+
+fn send_at(endpoint: &str, method: &str, path: &str, extra: &[(&str, &str)], body: Option<&[u8]>, timeout: Option<Duration>) -> Result<http::Response, http::Error> {
     let auth = format!("Bearer {}", relay_api::token().unwrap_or_default());
     // The relay stops the calls of a process that is gone.
     let pid = std::process::id().to_string();
     let mut headers = vec![("Authorization", auth.as_str()), ("OpenCode-Browser-Client-Pid", pid.as_str())];
     headers.extend_from_slice(extra);
-    http::request(&relay_api::endpoint(), method, path, &headers, body, timeout)
+    http::request(endpoint, method, path, &headers, body, timeout)
 }
 
 /// An authorized request to the relay. A relay that is gone (restarted for an update, crashed) is started again and
@@ -410,9 +403,16 @@ fn client_header<'a>(client: Option<&'a str>, requested: Option<&'a str>) -> Vec
     headers
 }
 
-/// The tools the relay offers `client` (every tool for None, the CLI), given the tools it asked for.
-pub fn tools(client: Option<&str>, requested: Option<&str>) -> anyhow::Result<Vec<ToolSpec>> {
-    Ok(serde_json::from_value(authorized("GET", "/tools", &client_header(client, requested), None, Some(Duration::from_secs(30)))?)?)
+/// A running relay's tools for `client`, without starting a relay if none is running or it stops mid-request.
+pub fn tools_if_running(client: Option<&str>, requested: Option<&str>) -> Option<Vec<ToolSpec>> {
+    let (endpoint, Probe::Running(_)) = probe_endpoint() else {
+        return None;
+    };
+    let response = send_at(&endpoint, "GET", "/tools", &client_header(client, requested), None, Some(Duration::from_secs(10))).ok()?;
+    if !(200..300).contains(&response.status) {
+        return None;
+    }
+    serde_json::from_slice(&response.body).ok()
 }
 
 pub fn call(request: &ToolCallRequest, client: Option<&str>) -> anyhow::Result<ToolOutput> {
@@ -563,12 +563,12 @@ pub fn local_specs() -> Vec<ToolSpec> {
 /// A running relay's tools for `client` (authoritative), else this build's, without starting a relay. `requested` is
 /// the tools the client asked for (`browse mcp --tools`).
 pub fn specs(client: Option<&str>, requested: Option<&str>) -> Vec<ToolSpec> {
-    // Without a relay no browser says which Labs features are on: they're off.
-    let local = || browse_relay::surface::labs(browse_relay::surface::tools(client, requested, local_specs()), |_| false);
-    match probe() {
-        Probe::Running(_) => tools(client, requested).unwrap_or_else(|_| local()),
-        _ => local(),
-    }
+    // Without a relay no browser says which Labs features are on, so only OPENCODE_BROWSER_LABS applies.
+    let local = || {
+        let enabled = browse_relay::settings::labs_override();
+        browse_relay::surface::labs(browse_relay::surface::tools(client, requested, local_specs()), |lab| enabled.contains(&lab))
+    };
+    tools_if_running(client, requested).unwrap_or_else(local)
 }
 
 /// [specs] for the CLI, with the Labs tools a tool list leaves out while they're off: a CLI call still reaches the
@@ -592,7 +592,7 @@ fn with_labs(mut specs: Vec<ToolSpec>, local: Vec<ToolSpec>) -> Vec<ToolSpec> {
         }
     }
     for spec in local {
-        if browse_relay::settings::LABS.contains(&spec.name.as_str()) && !specs.iter().any(|s| s.name == spec.name) {
+        if browse_relay::settings::LAB_TOOLS.iter().any(|&(tool, _)| spec.name == tool) && !specs.iter().any(|s| s.name == spec.name) {
             specs.push(spec);
         }
     }
@@ -660,6 +660,10 @@ mod tests {
         let click = |list: &[ToolSpec]| list.iter().find(|s| s.name == "click").unwrap().input_schema["properties"].get("hold").is_some();
         assert!(!click(&browse_relay::surface::labs(local_specs(), |_| false)), "a tool list hides a Labs argument that's off");
         assert!(click(&cli), "the CLI still takes it");
+        let type_keys: Vec<&str> = cli.iter().find(|s| s.name == "type").unwrap().input_schema["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+        let shift_enter = type_keys.iter().position(|&k| k == "shiftEnter").expect("type has shiftEnter");
+        let frame = type_keys.iter().position(|&k| k == "frame").expect("type has frame");
+        assert!(shift_enter < frame, "type.shiftEnter must precede type.frame: {type_keys:?}");
         let restrict = |list: &[ToolSpec]| list.iter().find(|s| s.name == "tabs").unwrap().input_schema["properties"]["action"]["enum"].as_array().unwrap().iter().any(|v| v == "restrict");
         assert!(!restrict(&browse_relay::surface::labs(local_specs(), |_| false)), "a tool list hides a Labs action that's off");
         assert!(restrict(&cli), "the CLI still takes it");

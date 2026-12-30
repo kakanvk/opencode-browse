@@ -2,6 +2,7 @@
 //! read-only tabs refuse input and navigation commands, cookies and site storage are scoped to the tab's page hosts,
 //! and browser-internal or local documents can't be opened.
 
+use browse_core::protocol_gen::{INTERNAL_SCHEMES, RESTRICTED_SCHEMES};
 use serde_json::Value;
 
 const ALWAYS_BLOCKED: &[(&str, &str)] = &[
@@ -35,6 +36,7 @@ const READ_ONLY_ALLOWED: &[&str] = &[
     "Page.createIsolatedWorld",
     "Page.setLifecycleEventsEnabled",
     "Runtime.callFunctionOn",
+    "Runtime.discardConsoleEntries",
     "Runtime.evaluate",
     "Runtime.getProperties",
     "Runtime.releaseObject",
@@ -71,6 +73,38 @@ fn read_only_allowed(method: &str) -> bool {
         || ((method.ends_with(".enable") || method.ends_with(".disable")) && READ_ONLY_SUBSCRIPTION_DOMAINS.iter().any(|d| method.starts_with(d)))
 }
 
+fn is_file_chooser_cleanup(method: &str, params: &Value) -> bool {
+    method == "Page.setInterceptFileChooserDialog"
+        && matches!(params.as_object(), Some(map) if map.len() == 1 && map.get("enabled") == Some(&Value::Bool(false)))
+}
+
+fn is_drag_intercept_cleanup(method: &str, params: &Value) -> bool {
+    method == "Input.setInterceptDrags"
+        && matches!(params.as_object(), Some(map) if map.len() == 1 && map.get("enabled") == Some(&Value::Bool(false)))
+}
+
+/// Whether a CDP command may still be queued through `TabCdp` while a handoff is waiting on the user.
+/// Preserves read-only/inspection and capture commands, file-chooser and drag-intercept disarm cleanup, and
+/// `Page.handleJavaScriptDialog` (so a blocking dialog can still be answered), while refusing
+/// input, navigation, uploads, and emulation/state writes.
+pub(crate) fn allowed_during_handoff(method: &str, params: &Value) -> bool {
+    if method == "Emulation.setFocusEmulationEnabled" {
+        return params.get("enabled") == Some(&Value::Bool(false));
+    }
+    read_only_allowed(method)
+        || is_file_chooser_cleanup(method, params)
+        || is_drag_intercept_cleanup(method, params)
+        || matches!(
+            method,
+            "Page.handleJavaScriptDialog"
+                | "Page.startScreencast"
+                | "Page.stopScreencast"
+                | "Page.screencastFrameAck"
+                | "Network.getResponseBody"
+                | "Network.getRequestPostData"
+        )
+}
+
 const COOKIE_READS: &[&str] = &["Storage.getCookies", "Network.getAllCookies", "Network.getCookies"];
 const STORAGE_DOMAINS: &[&str] = &["IndexedDB.", "CacheStorage.", "DOMStorage.", "Storage.", "ServiceWorker."];
 const STORAGE_WITHOUT_ORIGIN: &[&str] = &[
@@ -98,10 +132,6 @@ const STORAGE_ALL_ORIGINS: &[(&str, &str)] = &[
     ("ServiceWorker.stopAllWorkers", "it stops every site's service workers"),
 ];
 const ORIGIN_PARAMS: &[&str] = &["securityOrigin", "storageKey", "origin", "ownerOrigin", "issuerOrigin", "scopeURL", "topLevelSite"];
-const RESTRICTED_SCHEMES: &[&str] = &[
-    "file", "chrome", "chrome-extension", "chrome-untrusted", "chrome-search", "devtools", "view-source", "edge", "brave", "opera", "vivaldi",
-    "filesystem",
-];
 
 pub(crate) fn env_on(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| v == "1")
@@ -178,9 +208,7 @@ fn guard_with(method: &str, params: &Value, read_only: bool, allow_foreground: b
         ));
     }
     // Turning file chooser interception off is cleanup, never input: a read-only tab must still do it.
-    let file_chooser_cleanup = method == "Page.setInterceptFileChooserDialog"
-        && matches!(params.as_object(), Some(map) if map.len() == 1 && map.get("enabled") == Some(&Value::Bool(false)));
-    if read_only && !read_only_allowed(method) && !file_chooser_cleanup {
+    if read_only && !read_only_allowed(method) && !is_file_chooser_cleanup(method, params) {
         return Some(browse_core::read_only_refusal(method));
     }
     if method == "Page.bringToFront" && !allow_foreground {
@@ -269,7 +297,12 @@ pub fn scope_result(method: &str, mut result: Value, page_urls: &dyn Fn() -> Vec
 
 /// Browser-internal or other-extension documents chrome.debugger refuses to expose.
 pub fn is_restricted_url(url: &str) -> bool {
-    ["chrome://", "chrome-extension://", "chrome-untrusted://", "devtools://", "edge://", "brave://"].iter().any(|p| url.starts_with(p))
+    let trimmed = url.trim_matches(|c: char| c.is_ascii_control() || c.is_ascii_whitespace());
+    let scheme = url::Url::parse(trimmed).ok().map(|u| u.scheme().to_string()).or_else(|| {
+        let (head, _) = trimmed.split_once(':')?;
+        Some(head.chars().filter(|c| !c.is_ascii_control()).collect())
+    });
+    scheme.is_some_and(|s| INTERNAL_SCHEMES.iter().any(|k| s.eq_ignore_ascii_case(k)))
 }
 
 #[cfg(test)]
@@ -282,6 +315,7 @@ mod tests {
         let urls = || vec!["https://app.example.com/x".to_string()];
         assert!(guard("Browser.close", &json!({}), false, &urls).is_some());
         assert!(guard("Input.dispatchMouseEvent", &json!({}), true, &urls).is_some());
+        assert!(guard("Runtime.discardConsoleEntries", &json!({}), true, &urls).is_none());
         assert!(guard("Runtime.evaluate", &json!({}), true, &urls).is_none());
         assert!(guard("Runtime.terminateExecution", &json!({}), true, &urls).is_none());
         assert!(guard("Page.enable", &json!({}), true, &urls).is_none());
@@ -314,5 +348,33 @@ mod tests {
         let refused = guard_with("Page.bringToFront", &json!({}), false, false, &urls).expect("Page.bringToFront is refused without the switch");
         assert!(refused.contains("OPENCODE_BROWSER_ALLOW_FOREGROUND=1"), "{refused}");
         assert!(guard_with("Page.bringToFront", &json!({}), false, true, &urls).is_none());
+    }
+
+    #[test]
+    fn restricted_schemes_match_case_insensitively() {
+        let urls = || vec!["https://app.example.com/x".to_string()];
+        assert!(is_restricted_url("CHROME://settings"));
+        assert!(is_restricted_url("chrome:settings"));
+        assert!(is_restricted_url("  \tEdge://flags"));
+        assert!(is_restricted_url("chrome-extension://abc/popup.html"));
+        assert!(is_restricted_url("chrome-extension://[bad"));
+        assert!(is_restricted_url("ch\x01rome:settings"));
+        assert!(!is_restricted_url("file:///etc/hosts"));
+        assert!(!is_restricted_url("view-source:https://example.com"));
+        assert!(!is_restricted_url("filesystem:https://example.com/t"));
+        assert!(!is_restricted_url("https://example.com"));
+        assert!(guard("Page.navigate", &json!({"url": "CHROME://settings"}), false, &urls).is_some());
+        assert!(guard("Page.navigate", &json!({"url": "Edge://settings"}), false, &urls).is_some());
+    }
+
+    #[test]
+    fn handoff_allows_exact_drag_intercept_disarm() {
+        assert!(allowed_during_handoff("Input.setInterceptDrags", &json!({"enabled": false})));
+        assert!(!allowed_during_handoff("Input.setInterceptDrags", &json!({"enabled": true})));
+        assert!(!allowed_during_handoff("Input.setInterceptDrags", &json!({})));
+        assert!(!allowed_during_handoff("Input.setInterceptDrags", &json!({"enabled": "false"})));
+        assert!(!allowed_during_handoff("Input.setInterceptDrags", &json!({"enabled": false, "extra": true})));
+        assert!(allowed_during_handoff("Emulation.setFocusEmulationEnabled", &json!({"enabled": false})));
+        assert!(!allowed_during_handoff("Emulation.setFocusEmulationEnabled", &json!({"enabled": true})));
     }
 }
