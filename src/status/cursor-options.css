@@ -1,0 +1,138 @@
+.cursor-colors {
+  display: flex;
+  gap: 8px;
+}
+
+.cursor-colors input {
+  appearance: none;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--swatch) padding-box;
+  cursor: pointer;
+}
+
+.cursor-colors input:checked {
+  border-color: var(--swatch);
+  background: radial-gradient(circle, var(--swatch) 0 5px, transparent 5.5px);
+}
+
+.cursor-colors input:focus-visible {
+  outline: 2px solid var(--v2-border-border-focus);
+  outline-offset: 2px;
+}
+
+/* The preview, in the popup and in Settings. One loop: move right, click, move down left, click, and back, resting at each stop. */
+.cursor-preview {
+  position: relative;
+  height: 112px;
+  overflow: hidden;
+  border-radius: 8px;
+  background:
+    radial-gradient(var(--v2-border-border-base) 1px, transparent 1px) 0 0 / 14px 14px,
+    var(--v2-background-bg-layer-01);
+  transition: box-shadow 250ms ease;
+}
+
+/* The lane spans the stage and moves right by a share of its own width, while the cursor in it is pulled back by the same
+   share of its width: together they cross exactly the free space, whatever the stage's width and the name's length. No
+   script measures it: Chrome kept drawing a running animation with the variable's value from when it started. */
+.cursor-preview-x {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  left: 20px;
+  animation: cursor-preview-x 5.6s infinite;
+}
+
+.cursor-preview-pull {
+  width: max-content;
+  animation: cursor-preview-pull 5.6s infinite;
+}
+
+.cursor-preview-x,
+.cursor-preview-pull,
+.cursor-preview-y {
+  will-change: transform;
+}
+
+.cursor-preview-y {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  animation: cursor-preview-y 5.6s infinite;
+}
+
+.cursor-preview-arrow {
+  flex: none;
+  animation: cursor-preview-press 5.6s infinite;
+}
+
+.cursor-preview-arrow svg {
+  display: block;
+  overflow: visible;
+}
+
+.cursor-preview-badge {
+  position: relative;
+  overflow: hidden;
+  max-width: 190px;
+  text-overflow: ellipsis;
+}
+
+.cursor-preview-ripple {
+  position: absolute;
+  opacity: 0;
+  animation: cursor-preview-ripple 5.6s infinite;
+}
+
+@keyframes cursor-preview-x {
+  0%, 6% { transform: translateX(0); animation-timing-function: cubic-bezier(0.45, 0, 0.2, 1); }
+  28%, 40% { transform: translateX(100%); animation-timing-function: cubic-bezier(0.5, 0, 0.25, 1); }
+  62%, 74% { transform: translateX(30%); animation-timing-function: cubic-bezier(0.45, 0, 0.3, 1); }
+  94%, 100% { transform: translateX(0); }
+}
+
+/* The same times and easings as the lane's, so the two add up at every moment. */
+@keyframes cursor-preview-pull {
+  0%, 6% { transform: translateX(0); animation-timing-function: cubic-bezier(0.45, 0, 0.2, 1); }
+  28%, 40% { transform: translateX(-100%); animation-timing-function: cubic-bezier(0.5, 0, 0.25, 1); }
+  62%, 74% { transform: translateX(-30%); animation-timing-function: cubic-bezier(0.45, 0, 0.3, 1); }
+  94%, 100% { transform: translateX(0); }
+}
+
+@keyframes cursor-preview-y {
+  0%, 6% { transform: translateY(calc(var(--drop, 46px) / 2)); animation-timing-function: cubic-bezier(0.2, 0, 0.5, 1); }
+  28%, 40% { transform: translateY(0); animation-timing-function: cubic-bezier(0.7, 0, 0.4, 1); }
+  62%, 74% { transform: translateY(var(--drop, 46px)); animation-timing-function: cubic-bezier(0.3, 0, 0.6, 1); }
+  94%, 100% { transform: translateY(calc(var(--drop, 46px) / 2)); }
+}
+
+@keyframes cursor-preview-press {
+  0%, 30% { transform: scale(1); }
+  32% { transform: scale(0.85); }
+  35%, 64% { transform: scale(1); }
+  66% { transform: scale(0.85); }
+  69%, 100% { transform: scale(1); }
+}
+
+@keyframes cursor-preview-ripple {
+  0%, 31.9% { transform: scale(0.3); opacity: 0; }
+  32% { transform: scale(0.3); opacity: 1; animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1); }
+  42% { transform: scale(1.6); opacity: 0; }
+  42.1%, 65.9% { transform: scale(0.3); opacity: 0; }
+  66% { transform: scale(0.3); opacity: 1; animation-timing-function: cubic-bezier(0.23, 1, 0.32, 1); }
+  76%, 100% { transform: scale(1.6); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cursor-preview :is(.cursor-preview-x, .cursor-preview-pull, .cursor-preview-y, .cursor-preview-arrow, .cursor-preview-ripple) {
+    animation: none;
+  }
+  .cursor-preview-x {
+    top: 40px;
+  }
+}

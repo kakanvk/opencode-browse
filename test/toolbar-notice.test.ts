@@ -91,7 +91,7 @@ describe("ToolbarNotice", () => {
       tabId,
       new Error("Another debugger (DevTools or another extension) is attached to this tab. Ask the user to close it, then retry."),
     )
-    expect(notification(tabId)?.message).toContain("Close that, then click the toolbar button again")
+    expect(notification(tabId)?.message).toContain("Close that, then turn on “Let agents use this tab” in the browse popup again")
   })
 
   test("with notifications turned off, nothing is shown and nothing throws", async () => {

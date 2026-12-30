@@ -33,10 +33,12 @@ export const isUnusableRelay = (state: AgentRelayStatus) =>
   state === "unpaired" || state === "untrusted" || state === "incompatible"
 
 /** The badge for a queued lend: the ellipsis says browse has the tab and hasn't handed it to the relay yet. */
-const WAITING_BADGE: AgentBadge = {
+const WAITING_BADGE = (lending: boolean): AgentBadge => ({
   text: "…",
-  title: "browse is waiting for the relay, which starts when an agent next uses browse. Click again to cancel.",
-}
+  title: lending
+    ? "browse is waiting for the relay, which starts when an agent next uses browse. Press Alt+Shift+B to cancel."
+    : "browse will take this tab back when the relay connects, which happens when an agent next uses browse. Press Alt+Shift+B to cancel.",
+})
 
 export function createPendingClicks(ctx: RelayContext) {
   /** Tabs clicked while the relay was not connected; the value says the click was a lend. Announced once it is. */
@@ -262,7 +264,7 @@ export function createPendingClicks(ctx: RelayContext) {
     get,
     has: (tabId: number) => get(tabId) !== undefined,
     // Offline take-backs detach immediately and clear the badge; only a queued lend shows "…".
-    badge: (tabId: number): AgentBadge | undefined => (get(tabId) === true ? WAITING_BADGE : undefined),
+    badge: (tabId: number): AgentBadge | undefined => (get(tabId) === true ? WAITING_BADGE(true) : undefined),
     queue(tabId: number, lending: boolean) {
       if (inFlight?.tabId === tabId && !inFlight.cancelled) inFlight.cancelled = true
       pendingAttach.set(tabId, lending)

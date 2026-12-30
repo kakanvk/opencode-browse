@@ -69,6 +69,7 @@ import { HandoffNotice } from "./handoff-notice"
 import { PageScripts } from "./page-scripts"
 import { TabCleanup } from "./tab-cleanup"
 import { ToolbarNotice } from "./toolbar-notice"
+import { VirtualCursor } from "./virtual-cursor"
 
 export type { AgentBadge }
 
@@ -116,6 +117,7 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
       ctx.pageStatuses.delete(tabId)
       void HandoffNotice.clear(tabId)
       void ToolbarNotice.clear(tabId)
+      if (known) VirtualCursor.release(tabId)
       if (known) ctx.notify()
     },
     reload: () => {
@@ -465,6 +467,7 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
           ms: lasted,
         })
       ctx.info = emptyRelayInfo()
+      if (openedAt !== undefined && VirtualCursor.isEnabled()) VirtualCursor.clearAll()
       // Only a refusal (4006) during pairing counts; a relay that wasn't there yet gets the same try next time.
       handshake.onCloseRefusal(current, event.code)
       if (event.code === closeCodeHelloOrLiveness && event.reason === "Extension hello required") {
@@ -647,7 +650,7 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
     state: () => relaySnapshot(ctx),
     /** The toolbar badge for a tab: a click waiting for the relay says so until it goes, or is taken back. */
     badge: (tabId: number) => pending.badge(tabId) ?? ctx.badges.get(tabId),
-    /** The user lets agents use this tab, or stops them (the toolbar button); toggles. */
+    /** The user lets agents use this tab, or stops them (the keyboard shortcut, or the popup's switch turned on); toggles. */
     async attachTab(tabId: number) {
       ctx.log.add("attach.requested", { tabId, connected: !!ctx.open() })
       // Wait (bounded) for both prior attachments and the stored queue so a cold-worker click never misclassifies an
@@ -756,6 +759,38 @@ export function createAgentRelay(input: { changed: (state: AgentRelayState) => v
       }
       attempts = 0
       void connect("attach")
+    },
+    /** The popup's Continue: finishes the handoff waiting on this tab, as the page card's button does. */
+    continueHandoff(tabId: number) {
+      const page = ctx.pageStatuses.get(tabId)
+      if (page?.state !== "waiting" || page.handoffId === undefined) return
+      ctx.log.add("handoff.completed", { tabId, from: "popup" })
+      ctx.send({ method: "handoff.completed", params: { tabId, handoffId: page.handoffId } })
+    },
+    /**
+     * The popup's Stop agent, or its switch turned off: stops what runs in the tab and gives it back. Unlike
+     * `attachTab` it never lends, and never only finishes a handoff. The user is looking at the tab and keeps it, so one
+     * an agent opened becomes theirs first; the relay's detach would close it otherwise.
+     */
+    async releaseTab(tabId: number) {
+      ctx.log.add("release.requested", { tabId, connected: !!ctx.open() })
+      await pending.restore()
+      const page = ctx.pageStatuses.get(tabId)
+      if (!ctx.relayTabs.has(tabId) && page?.state !== "waiting") return void pending.cancel(tabId)
+      if (pending.has(tabId)) return
+      await lendTab(tabId)
+      if (!ctx.open() || ctx.status !== "connected") {
+        if (isUnusableRelay(ctx.status)) return
+        pending.queue(tabId, false)
+        attempts = 0
+        void connect("release")
+        return
+      }
+      // The relay answers a toolbar click on a waiting tab by finishing the handoff only. It handles this event before
+      // the click behind it, so the click finds no handoff and takes the tab back.
+      if (page?.state === "waiting" && page.handoffId !== undefined)
+        ctx.send({ method: "handoff.completed", params: { tabId, handoffId: page.handoffId } })
+      ctx.send({ method: "toolbar.clicked", params: { tabId } })
     },
     /**
      * Content-script messages. Returns undefined when the message isn't for the relay link, true when

@@ -270,13 +270,18 @@ extension from your browser to finish.
 - **Browser restarts keep agent tabs grouped.** Tabs the browser restores into an agent group stay there (and with
   "separate" windows, their window stays the agents'). browse can't tell after a restart which of them were opened
   with `keepOpen`, so it keeps them all open until an agent or you close them.
-- **Hand an agent one of your tabs** by clicking the toolbar button on it. The badge shows **ON**; click again to take
-  it back. While an agent works the badge reads **RUN**, and **WAIT** when it needs you. The button always works: a
-  click while an agent runs stops it and takes the tab back, and a tab an agent opened stays open as your own. The browser's debugging bar (**Cancel**, or **OK** in some browsers)
-  disconnects browse from every tab; browse shows a notification when that happens, and clicking the browse button on a
-  tab lends it again. Chrome's own pages, the Web Store included, can't be lent.
+- **Hand an agent one of your tabs** from the toolbar popup: click the browse button and turn on **Let agents use this
+  tab** (or press **Alt+Shift+B**). The badge shows **ON**; turn it off (or press the shortcut again) to take it back.
+  While an agent works the badge reads **RUN**, and **WAIT** when it needs you. While an agent works the popup also has
+  **Stop agent**. Both stop what runs in the tab and give it back to you, open. The browser's debugging bar (**Cancel**, or **OK** in some browsers)
+  disconnects browse from every tab; browse shows a notification when that happens, and the popup lends a tab again.
+  Chrome's own pages, the Web Store included, can't be lent.
+- **Watch the agent's cursor.** Turn on **Show virtual cursor** in the popup or in Settings, and an arrow follows the
+  agent's mouse on the page, with its name beside it, a ripple on each click and moving dots while it types, and the edge of the page glows while an
+  agent works in it. The name (`opencode`; empty for none) and the color of it all are set under the switch. It's off by
+  default: it adds an element to the page, which sites can see. Screenshots and recordings leave it out.
 - **Handoffs:** the page shows a small card with the site's origin. Do the human part, then click **Continue** on the
-  card or the toolbar button. While a tab is recorded you get a system notification instead of the card. MCP
+  card or in the toolbar popup (or press **Alt+Shift+B**). While a tab is recorded you get a system notification instead of the card. MCP
   `2026-07-28` clients that advertise `io.modelcontextprotocol/events` can pass `wait: false` and subscribe to the
   `handoff.finished` event instead of blocking the call.
 - **Password-manager and passkey prompts:** popups from other extensions (such as 1Password, Dashlane or Bitwarden)
@@ -466,8 +471,8 @@ to steer it, and that other programs on your computer may try to use the relay.
 - **Bot challenges.** After a navigation browse reports Cloudflare, DDoS-Guard, captcha walls (Yandex SmartCaptcha
   included) and "access denied" pages, and waits out checks that clear by themselves. For interactive challenges the
   agent tries to solve it first and hands off to you if it doesn't clear.
-- **Your tabs stay yours.** Agents use only tabs they opened or you lent them. Only a real click on the card or the
-  toolbar button finishes a handoff, so a page can't fake it.
+- **Your tabs stay yours.** Agents use only tabs they opened or you lent them. Only a real click on the card or in the
+  toolbar popup, or the keyboard shortcut, finishes a handoff, so a page can't fake it.
 
 Escape hatches, set in the environment you start your agent from. The relay inherits `OPENCODE_BROWSER_*` variables
 when it starts and keeps them until it stops; after changing one, run `browse restart` from a shell with the same

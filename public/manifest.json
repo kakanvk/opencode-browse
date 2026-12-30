@@ -12,10 +12,17 @@
     "128": "icons/icon-128.png"
   },
   "action": {
-    "default_title": "OpenCode Browse · Click to let agents use this tab",
+    "default_title": "OpenCode Browse",
+    "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png"
+    }
+  },
+  "commands": {
+    "toggle-tab": {
+      "suggested_key": { "default": "Alt+Shift+B" },
+      "description": "Let agents use this tab, or take it back"
     }
   },
   "options_ui": {

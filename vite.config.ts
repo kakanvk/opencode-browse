@@ -32,6 +32,7 @@ export default defineConfig(({ mode }) => ({
         onboarding: fileURLToPath(new URL("./onboarding.html", import.meta.url)),
         "copy-prompt": fileURLToPath(new URL("./copy-prompt.html", import.meta.url)),
         settings: fileURLToPath(new URL("./settings.html", import.meta.url)),
+        popup: fileURLToPath(new URL("./popup.html", import.meta.url)),
         background: fileURLToPath(new URL("./src/background/index.ts", import.meta.url)),
       },
       output: {

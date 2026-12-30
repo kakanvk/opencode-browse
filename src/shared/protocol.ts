@@ -27,6 +27,8 @@ export type AgentRelayState = {
   pairing: PairingSource
   /** Tabs agents use, with their page status when an agent is working or waiting for the user. */
   tabs: { tabId: number; status?: PageStatus }[]
+  /** Tabs where an agent waits for the user, also one whose debugger is off meanwhile (a passkey prompt), so not in `tabs`. */
+  waiting: number[]
   /** A newer browse on the clone's remote branch, as the relay's update check found it, and the command to update. */
   update?: AgentRelayUpdate
   /** Settings the connected relay's environment variables fix (OPENCODE_BROWSER_AGENT_WINDOW, …). */
@@ -249,6 +251,38 @@ export const HUMAN_INPUT_KEY = settingOf("humanInput").key
 export type HumanInput = SettingValue<"humanInput">
 export const humanInput = enumSetting("humanInput")
 
+/** Whether a virtual cursor shows on the page where an agent moves and clicks: "on", or "off" (default). Off adds nothing
+ * to the page, so sites can't tell from it that an agent drives the tab. */
+export const VIRTUAL_CURSOR_KEY = "virtualCursor"
+export type VirtualCursor = "on" | "off"
+export const virtualCursor = (value: unknown): VirtualCursor => (value === "on" ? "on" : "off")
+
+/** The name in the badge beside the virtual cursor; unset reads as "opencode", an empty string shows no badge. */
+export const CURSOR_LABEL_KEY = "cursorLabel"
+export const DEFAULT_CURSOR_LABEL = "opencode"
+export const cursorLabel = (value: unknown): string =>
+  typeof value === "string" ? value.trim().slice(0, CURSOR_LABEL_MAX) : DEFAULT_CURSOR_LABEL
+export const CURSOR_LABEL_MAX = 32
+
+/**
+ * The colors the virtual cursor, its name badge and the inner shadow come in, in the order the settings offer them. Each
+ * is loud on light and dark pages and dark enough for the badge's white text. `light` to `end` shade the arrow's lit
+ * face, `side` to `dark` its side.
+ */
+export const CURSOR_COLORS = {
+  orange: { label: "Orange", accent: "#ff5a1f", light: "#ff9a5a", end: "#ff3d1f", side: "#e8410f", dark: "#b8270a" },
+  red: { label: "Red", accent: "#ef2b3d", light: "#ff7a85", end: "#e0182e", side: "#c9152a", dark: "#8f0b1c" },
+  pink: { label: "Pink", accent: "#ee3a9c", light: "#ff8fcb", end: "#e01f8a", side: "#c81c7b", dark: "#8f0f56" },
+  purple: { label: "Purple", accent: "#8b45f5", light: "#bd92ff", end: "#7a2cf0", side: "#6a24d6", dark: "#45149a" },
+  blue: { label: "Blue", accent: "#2b7bff", light: "#7fb2ff", end: "#1565f0", side: "#1257d1", dark: "#0a3a96" },
+  teal: { label: "Teal", accent: "#0a97a8", light: "#55cfdc", end: "#078797", side: "#067583", dark: "#044d57" },
+  green: { label: "Green", accent: "#16a04a", light: "#62d68c", end: "#0f8f3f", side: "#0d7a36", dark: "#075224" },
+} as const
+export const CURSOR_COLOR_KEY = "cursorColor"
+export type CursorColor = keyof typeof CURSOR_COLORS
+export const cursorColor = (value: unknown): CursorColor =>
+  typeof value === "string" && Object.hasOwn(CURSOR_COLORS, value) ? (value as CursorColor) : "orange"
+
 /** Whether tabs agents open are muted: "on", or "off" (default). */
 export const MUTE_TABS_KEY = settingOf("muteTabs").key
 export type MuteTabs = SettingValue<"muteTabs">
@@ -293,6 +327,14 @@ export type FromStatusPage =
   | { type: "relay.connect"; address: string; code: string }
   | { type: "agents.reconnect" }
   | { type: "tabs.cleanup" }
+  /** The toolbar popup's switch turned on: lend this tab to agents. */
+  | { type: "tab.toggle"; tabId: number }
+  /** The popup's Continue: the user did what the agent waits for on this tab. */
+  | { type: "handoff.continue"; tabId: number }
+  /** The popup's Stop agent, and its switch turned off: stops what runs in the tab and gives it back to the user, open. */
+  | { type: "tab.release"; tabId: number }
+  /** The toolbar popup's link to the setup guide, for a browser that can't reach an agent yet. */
+  | { type: "onboarding.open" }
   /** A one-time code from install's link (welcome.html#code=…), and the relay port when it isn't 19988. */
   | { type: "pairing.link"; code: string; port?: number }
   | { type: "autoUpdate.set"; mode: AutoUpdateMode }

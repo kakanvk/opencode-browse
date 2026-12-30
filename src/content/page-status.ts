@@ -16,6 +16,7 @@
 // uncovered, so the user can sign in with it during the handoff.
 // The toolbar badge shows the other states (ON, RUN).
 import { pageStatusFromJson, type PageStatus } from "../agent-relay/protocol"
+import * as VirtualCursor from "./virtual-cursor"
 
 type Loaded = { __opencodeBrowserPageStatus?: true }
 
@@ -40,10 +41,19 @@ if (!(globalThis as Loaded).__opencodeBrowserPageStatus) {
       sendResponse({ removed: evictForeignFrames(document) })
       return
     }
+    if (typeof message.action === "string" && message.action.startsWith("cursor.")) {
+      VirtualCursor.handle(message as VirtualCursor.CursorMessage)
+      sendResponse({ ok: true })
+      return
+    }
     if (subframe) return
-    if (message.action === "page-status.clear") return clear()
+    if (message.action === "page-status.clear") {
+      VirtualCursor.presence(undefined)
+      return clear()
+    }
     const status = "status" in message ? pageStatusFromJson(message.status) : undefined
     if (message.action !== "page-status.set" || !status) return
+    VirtualCursor.presence(status.state, status.recording === true)
     current = status
     completing = undefined
     render()

@@ -16,7 +16,7 @@ const KEY = "agentRelayPendingClicks"
 const REVOKED_KEY = "agentRelayRevokedTabs"
 const WAITING = {
   text: "…",
-  title: "browse is waiting for the relay, which starts when an agent next uses browse. Click again to cancel.",
+  title: "browse is waiting for the relay, which starts when an agent next uses browse. Press Alt+Shift+B to cancel.",
 }
 const NEW_RELAY = { port: PORT, token: TOKEN, capabilities: [extensionCapabilityToolbarIntent] } as const
 

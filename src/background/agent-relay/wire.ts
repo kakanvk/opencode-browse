@@ -85,7 +85,8 @@ export const INTERRUPTED_COMMAND =
   "was cut off when another extension's UI took the debugger; browse is attached again but didn't send it twice, since it may already have run. Check the page before retrying."
 /** Followed by the tab's current url; the relay reads it from there (NAVIGATE_DETACHED in relay.rs). */
 export const NAVIGATE_DETACHED = "Navigation detached the debugger; the tab is at "
-export const ATTACHED_TITLE = "browse · Agents can use this tab. Click to stop."
+export const ATTACHED_TITLE = "browse · Agents can use this tab. Open the popup to stop."
+export const RUNNING_TITLE = "browse · An agent is working in this tab. Open the popup to stop it."
 
 const GREASE_BRAND = /(?:^|[^a-z])not[^a-z]+a[^a-z]+brand(?:$|[^a-z])/i
 const GENERIC_UA = new Set(["Mozilla", "AppleWebKit", "Chrome", "Chromium", "Safari", "Mobile", "Version", "Edg", "OPR", "CriOS", "FxiOS", "HeadlessChrome"])

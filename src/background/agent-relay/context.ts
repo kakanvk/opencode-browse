@@ -112,6 +112,7 @@ export function relaySnapshot(ctx: RelayContext): AgentRelayState {
       const page = ctx.pageStatuses.get(tabId)
       return page ? { tabId, status: page } : { tabId }
     }),
+    waiting: Array.from(ctx.pageStatuses).flatMap(([tabId, page]) => (page.state === "waiting" ? [tabId] : [])),
     ...(ctx.update ? { update: ctx.update } : {}),
     ...(overrides ? { overrides } : {}),
     ...(autoUpdate ? { autoUpdate } : {}),

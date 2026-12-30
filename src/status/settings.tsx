@@ -25,6 +25,7 @@ import {
   LABS_COPY_PROMPT_KEY,
   MUTE_TABS_KEY,
   SETUP_PROMPT_PERMISSIONS,
+  VIRTUAL_CURSOR_KEY,
   agentGroupCollapse,
   agentGrouping,
   agentWindowPlacement,
@@ -35,6 +36,7 @@ import {
   labToggle,
   muteTabs,
   selfUpdatingInstall,
+  virtualCursor,
   type AgentGroupCollapse,
   type AgentGrouping,
   type AgentRelayState,
@@ -44,6 +46,7 @@ import {
 } from "../shared/protocol"
 import { labs, type Lab } from "../shared/features.gen"
 import { unpackedExtensionId } from "../agent-relay/protocol"
+import { CursorColors, CursorName, CursorPreview } from "./cursor-options"
 import { cliUpdateText, describeStatus } from "./describe"
 import { RelayForm } from "./relay-form"
 import { applyColorScheme, Brand, CopyBox, createRelay, createStored, Note, Rich } from "./ui"
@@ -61,6 +64,7 @@ function Settings() {
   const [idle, setIdle] = createStored(IDLE_MINUTES_KEY, idleMinutesSetting)
   const [muted, setMuted] = createStored(MUTE_TABS_KEY, muteTabs)
   const [human, setHuman] = createStored(HUMAN_INPUT_KEY, humanInput)
+  const [cursor, setCursor] = createStored(VIRTUAL_CURSOR_KEY, virtualCursor)
   const [notifications, setNotifications] = createStored(HANDOFF_NOTIFICATIONS_KEY, handoffNotifications)
   // A Labs feature OPENCODE_BROWSER_LABS turns on in the relay: shown on, and fixed.
   const labFixed = (lab: RelayLab) => (state()?.overrides?.labs?.includes(lab) ? "OPENCODE_BROWSER_LABS" : undefined)
@@ -217,6 +221,23 @@ function Settings() {
             Human-like input
           </Switch>
         </Row>
+        <Row
+          label="Show virtual cursor"
+          description="Draws a cursor where agents move, click and type, and a glow around the page while they work. Sites can see it on the page; screenshots and recordings leave it out."
+        >
+          <Switch hideLabel checked={cursor() === "on"} onChange={(on) => setCursor(on ? "on" : "off")}>
+            Show virtual cursor
+          </Switch>
+        </Row>
+        <Show when={cursor() === "on"}>
+          <Row label="Agent name on the cursor" description="Shown in a badge beside the cursor. Leave it empty to show no badge.">
+            <CursorName />
+          </Row>
+          <Row label="Cursor color" description="For the cursor and the glow around the page.">
+            <CursorColors />
+          </Row>
+          <CursorPreview />
+        </Show>
       </Section>
 
       <Section title="Handoffs">
@@ -314,8 +335,8 @@ function Settings() {
       </section>
 
       <footer class="settings-foot">
-        Agents open their own tabs. To share one of yours, click the browse button on it. The debugging bar's button
-        (Cancel or OK) disconnects browse from every tab; click the browse button on a tab to lend it again.
+        Agents open their own tabs. To share one of yours, click the browse button and turn on “Let agents use this tab”, or
+        press Alt+Shift+B. The debugging bar's button (Cancel or OK) disconnects browse from every tab; lend a tab again the same way.
       </footer>
       <Toast.Region />
     </main>

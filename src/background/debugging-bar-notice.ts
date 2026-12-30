@@ -43,7 +43,7 @@ async function show() {
     type: "basic",
     iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
     title: "browse stopped using your tabs",
-    message: "The debugging bar's button disconnects browse from every tab. Click the browse button on a tab to lend it again.",
+    message: "The debugging bar's button disconnects browse from every tab. To lend a tab again, click the browse button and turn on “Let agents use this tab”.",
     requireInteraction: true,
     priority: 2,
   })

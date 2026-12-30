@@ -97,3 +97,51 @@ test("clearing the status stops the script coming back", async () => {
   await settle()
   expect(injected).toEqual([])
 })
+
+/** The events the extension sent the relay about the tab since `from`, without the relay's own requests. */
+const eventsSince = (from: number, tabId: number) =>
+  socket()
+    .received.slice(from)
+    .filter((message) => message.params?.tabId === tabId && /^(handoff|toolbar)\./.test(message.method ?? ""))
+    .map((message) => ({ method: message.method, params: message.params }))
+
+test("the popup's Continue finishes the handoff waiting on the tab, and only that", async () => {
+  const tabId = await waitingTab("handoff-4")
+  expect(relay.state().waiting).toContain(tabId)
+  const from = socket().received.length
+  relay.continueHandoff(tabId)
+  expect(eventsSince(from, tabId)).toEqual([{ method: "handoff.completed", params: { tabId, handoffId: "handoff-4" } }])
+  expect((await command("pageStatus.clear", { tabId })).error).toBeUndefined()
+  expect(relay.state().waiting).not.toContain(tabId)
+  relay.continueHandoff(tabId)
+  expect(eventsSince(from, tabId)).toHaveLength(1)
+})
+
+test("releasing a waiting tab ends the handoff first, so the click after it takes the tab back", async () => {
+  const tabId = await waitingTab("handoff-5")
+  const from = socket().received.length
+  await relay.releaseTab(tabId)
+  expect(eventsSince(from, tabId)).toEqual([
+    { method: "handoff.completed", params: { tabId, handoffId: "handoff-5" } },
+    { method: "toolbar.clicked", params: { tabId } },
+  ])
+})
+
+test("releasing a tab agents don't have never lends it", async () => {
+  const window = await stub.chrome.windows.create({ url: "https://user.example/", focused: true })
+  const tabId = window.tabs[0]!.id
+  const from = socket().received.length
+  await relay.releaseTab(tabId)
+  expect(eventsSince(from, tabId)).toEqual([])
+})
+
+test("releasing a tab an agent opened leaves it open", async () => {
+  const window = await stub.chrome.windows.create({ url: "https://shop.example/", focused: true })
+  const tabId = window.tabs[0]!.id
+  expect((await command("debugger.attach", { tabId, agent: true })).error).toBeUndefined()
+  const from = socket().received.length
+  await relay.releaseTab(tabId)
+  expect(eventsSince(from, tabId)).toEqual([{ method: "toolbar.clicked", params: { tabId } }])
+  expect((await command("debugger.detach", { tabId })).error).toBeUndefined()
+  expect((await stub.chrome.tabs.get(tabId)).id).toBe(tabId)
+})

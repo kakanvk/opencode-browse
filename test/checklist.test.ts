@@ -7,6 +7,7 @@ const state = (overrides: Partial<AgentRelayState> = {}): AgentRelayState => ({
   status: "unpaired",
   pairing: "none",
   tabs: [],
+  waiting: [],
   relay: { address: "localhost:19988", remote: false },
   ...overrides,
 })

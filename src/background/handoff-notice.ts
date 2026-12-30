@@ -5,7 +5,7 @@ import { HANDOFF_NOTIFICATIONS_KEY, handoffNotifications } from "../shared/proto
 
 // A recording must show only the page, so a handoff on a tab being recorded draws no card there. The toolbar badge
 // says WAIT, and a system notification tells the user which agent needs them where; clicking it shows the tab
-// (the user's choice, so it may take focus). Clicking the toolbar button on the tab finishes the handoff as usual.
+// (the user's choice, so it may take focus). Continue in the toolbar popup finishes the handoff.
 //
 // When the notification can't be shown (notifications are turned off for the extension, or creating it failed), the
 // card is drawn after all, and the recording shows it: a handoff nobody hears about would keep the agent waiting
